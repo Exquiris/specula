@@ -1,0 +1,5 @@
+name = "Exquiris Observe planning (mock only)"
+contract = "docs/planning/OBJECTIVE.md"
+roles = ["architect", "native", "qa"]
+mock_only = true
+review_rounds = 0

@@ -1,0 +1,145 @@
+{
+  "schema": "exquiris.observe.planning.v1",
+  "schema_note": "Neutral planning representation; not verified Forge native format.",
+  "objective": "Exquiris Observe \u2014 Offline behavioural investigation MVP",
+  "phase": "A",
+  "dispatch_policy": "Map in current Forge; preserve manual pause and security/usage gates. No live data or privileged execution; backlog excluded from dispatch.",
+  "tasks": [
+    {
+      "id": "OBS-A00",
+      "title": "Repository and architecture review",
+      "depends_on": [],
+      "deliverable": "Short implementation/ADR and inventory of existing crates, storage, CLI, dependencies, target repo, test conventions and risk boundaries.",
+      "acceptance": [
+        "Confirm Rust and SQLite (or record justified alternative).",
+        "Agree event schema approach, file permissions/redaction defaults and retention limits before implementation.",
+        "Verify available runtime qualification; report blockers rather than weaken controls.",
+        "Select synthetic fixture plan and record exact non-goals."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A01",
+      "title": "Scaffold core and normalized event contract",
+      "depends_on": [
+        "OBS-A00"
+      ],
+      "deliverable": "Buildable local project with versioned event/provenance/coverage/input result types, minimal bounded storage schema and migration/test strategy.",
+      "acceptance": [
+        "Stable IDs scoped to source; provenance distinguishes source and observation time.",
+        "Unknown/missing fields represented explicitly.",
+        "No implicit provider/network/privileged operations; tests cover core invariants and planned persistence.",
+        "Document input/retention limits and schema evolution."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A02",
+      "title": "Offline macOS and JSON import adapters",
+      "depends_on": [
+        "OBS-A01"
+      ],
+      "deliverable": "Streaming adapters, input accounting, deduplication and redacted representative evidence persistence.",
+      "acceptance": [
+        "Support documented subset of macOS NDJSON/JSON and generic structured JSON/NDJSON, with representative synthetic fixtures.",
+        "Malformed/unsupported records and missing timestamps handled explicitly; no silent loss.",
+        "Repeated import does not inflate counts; verify stable IDs.",
+        "Bound record size, file size/batch processing, memory and disk usage; test hostile text and secret-shaped fields.",
+        "FX-10 and FX-12."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A03",
+      "title": "Template mining and typed parameter handling",
+      "depends_on": [
+        "OBS-A01"
+      ],
+      "deliverable": "Deterministic, versioned normalizer/template classifier and synthetic examples.",
+      "acceptance": [
+        "Cluster dynamic timestamps/request IDs while preserving resource identity and useful typed parameters (e.g. destination pseudonyms).",
+        "Document false merges/splits and bounded template cardinality.",
+        "Treat log text as untrusted; no expression/command evaluation.",
+        "FX-01 and FX-11; adapter integration after OBS-A02."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A04",
+      "title": "Historical baseline and coverage model",
+      "depends_on": [
+        "OBS-A02",
+        "OBS-A03"
+      ],
+      "deliverable": "Persistent baseline versions with explicit historical windows, resource/template counts, comparable windows and coverage/adequacy state.",
+      "acceptance": [
+        "Baseline and analysis windows cannot silently overlap; no automatic baseline refresh.",
+        "Adequacy/sample thresholds documented; missing or unknown source coverage never becomes zero activity.",
+        "Support restart/reload; document bounded storage and retention.",
+        "FX-05 and FX-14."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A05",
+      "title": "Explainable candidate detectors",
+      "depends_on": [
+        "OBS-A04"
+      ],
+      "deliverable": "Deterministic novelty, rate, parameter and coverage-qualified absence detectors plus independent provisional severity signals.",
+      "acceptance": [
+        "Report measured observations, comparable historical statistics, evidence and trigger conditions.",
+        "Finite scores under zero variance/sparse samples; cold start abstains from baseline-dependent verdicts.",
+        "Frequent independent high-priority signals are not automatically suppressed.",
+        "FX-02/03/04/06/07/09/13."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A06",
+      "title": "Rank and group investigations",
+      "depends_on": [
+        "OBS-A05"
+      ],
+      "deliverable": "Versioned explainable priority score, grouped investigation records, evidence references, candidate reasons and default deterministic explanations.",
+      "acceptance": [
+        "Every reported finding reference resolves; scores explicitly are priorities, not probabilities of compromise.",
+        "Use resource/trace similarity and time without claiming causation; group update-related novelty conservatively.",
+        "Stable ordering and deduplication; report unknowns and suggested manual checks; no recovery actions.",
+        "FX-08/11; test evidence completeness and reproducibility."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A07",
+      "title": "CLI workflow and usable JSON report",
+      "depends_on": [
+        "OBS-A06"
+      ],
+      "deliverable": "Integrated import, baseline, analyse, findings and explain CLI, JSON format, help and local storage documentation.",
+      "acceptance": [
+        "Fully offline end-to-end demonstration on synthetic fixtures with nonzero exit status/diagnostics for invalid inputs.",
+        "Readable report and versioned JSON including priority reasons, source coverage and limitations.",
+        "Explicit DB location, baseline selection, retention, redaction and deletion instructions.",
+        "No LLM, daemon or automatic remediation."
+      ],
+      "out_of_scope": []
+    },
+    {
+      "id": "OBS-A08",
+      "title": "Holdout evaluation and independent review",
+      "depends_on": [
+        "OBS-A07"
+      ],
+      "deliverable": "Reproducible evaluation harness and dated report using EVALUATION.md, test results, measured perf/resource data, limitations, review recommendations.",
+      "acceptance": [
+        "Run all FX-01 through FX-14; record failures and false positives, no unsupported guarantee.",
+        "Check chronological isolation, complete evidence refs, restart persistence, malformed inputs and bounded resources.",
+        "Independent review of detection semantics, sensitive data handling, and acceptance evidence.",
+        "Leave real-data pilot and Phase B/C gated pending human approval."
+      ],
+      "out_of_scope": []
+    }
+  ],
+  "review_gate": "Human review after OBS-A08. Follow-on work is not automatically runnable."
+}
