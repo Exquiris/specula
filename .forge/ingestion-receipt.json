@@ -1,0 +1,18 @@
+{
+  "objective_id": 1,
+  "objective_root_task_id": 1,
+  "task_ids": {
+    "OBS-A00": 2,
+    "OBS-A01": 3,
+    "OBS-A02": 4,
+    "OBS-A03": 5,
+    "OBS-A04": 6,
+    "OBS-A05": 7,
+    "OBS-A06": 8,
+    "OBS-A07": 9,
+    "OBS-A08": 10
+  },
+  "mode": "mock",
+  "dispatch_paused": true,
+  "limitation": "Fixed graph tasks are standalone Forge tasks linked by dependencies, not objective-managed tasks. Do not resume dispatch without review."
+}
