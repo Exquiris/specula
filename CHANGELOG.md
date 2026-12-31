@@ -5,7 +5,7 @@ Notable project and product changes, newest first.
 ## 0.0.1 — 2026-12-31
 
 - Add Graph and Timeline exploration modes with text, severity, source, and
-  local-time filters. Match the graph export's palette to Exquiris branding.
+  local-time filters. Match the graph export's palette to the Specula site.
 - Add explicit field redaction to guided investigations and local collection,
   and accept operator-attested coverage for guided investigations. Add a CLI
   regression that checks the real stored evidence remains redacted.
@@ -28,6 +28,6 @@ Notable project and product changes, newest first.
 
 ## 2026-12-28
 
-- Initialize the Exquiris Observe planning repository and Phase A task plan
+- Initialize the Specula planning repository and Phase A task plan
   (`cd5da9b`).
-- Record the paused Forge ingestion and evaluation handoff (`a0f9280`).
+- Record the Phase A evaluation handoff (`a0f9280`).

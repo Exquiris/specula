@@ -27,6 +27,7 @@ pub enum Adapter {
     Macos,
     Json,
     Syslog,
+    Otel,
 }
 
 impl Adapter {
@@ -35,6 +36,7 @@ impl Adapter {
             Self::Macos => "macos",
             Self::Json => "json",
             Self::Syslog => "syslog",
+            Self::Otel => "otel",
         }
     }
 
@@ -54,7 +56,7 @@ impl Adapter {
     fn message_field(self) -> &'static str {
         match self {
             Self::Macos => "eventMessage",
-            Self::Json | Self::Syslog => "message",
+            Self::Json | Self::Syslog | Self::Otel => "message",
         }
     }
 }
@@ -579,7 +581,7 @@ impl Normalizer<'_> {
         let process = resource_field("process");
         let process_image_path = match self.adapter {
             Adapter::Macos => resource_field("processImagePath"),
-            Adapter::Json | Adapter::Syslog => None,
+            Adapter::Json | Adapter::Syslog | Adapter::Otel => None,
         };
         let subsystem = resource_field("subsystem");
         let category = resource_field("category");
@@ -634,7 +636,7 @@ impl Normalizer<'_> {
         let supplied_severity = resource_field("severity").and_then(severity_level);
         let native_severity = match self.adapter {
             Adapter::Macos => resource_field("messageType").and_then(severity_level),
-            Adapter::Json | Adapter::Syslog => None,
+            Adapter::Json | Adapter::Syslog | Adapter::Otel => None,
         };
         let severity_conflict = matches!((native_severity, supplied_severity),
             (Some(native), Some(supplied)) if native != supplied);
@@ -674,7 +676,7 @@ impl Normalizer<'_> {
         let mut validated_pid = None;
         let mut pid = None;
         let pid_fields: &[&str] = match self.adapter {
-            Adapter::Json | Adapter::Syslog => &["pid"],
+            Adapter::Json | Adapter::Syslog | Adapter::Otel => &["pid"],
             Adapter::Macos => &["pid", "processID"],
         };
         for &key in pid_fields {
@@ -756,6 +758,199 @@ pub struct PreparedImport<'a> {
     coverage: Option<Window>,
 }
 
+fn otel_attribute(value: &Value) -> Option<Value> {
+    let value = value.get("value")?;
+    ["stringValue", "intValue", "doubleValue", "boolValue"]
+        .iter()
+        .find_map(|key| value.get(key).cloned())
+}
+
+fn unix_nanos(value: &Value) -> Option<i64> {
+    value
+        .as_str()
+        .and_then(|value| value.parse().ok())
+        .or_else(|| value.as_i64())
+}
+
+/// Convert OTLP JSON process metric points into Specula's existing process evidence contract.
+/// Only process identity and numeric samples are retained; command lines and owner names are
+/// deliberately excluded because they can expose secrets or personal information.
+fn otel_process_records(input: &str) -> Result<String> {
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Sample {
+        host: Option<String>,
+        process: Option<String>,
+        metrics: BTreeMap<String, Vec<Value>>,
+        uptime_seconds: Option<f64>,
+    }
+
+    let mut samples = BTreeMap::<(String, u32, i64), Sample>::new();
+    let mut output = String::new();
+    for line in input.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(document) = serde_json::from_str::<Value>(line) else {
+            output.push_str("{}\n");
+            continue;
+        };
+        let Some(resources) = document["resourceMetrics"].as_array() else {
+            output.push_str("{}\n");
+            continue;
+        };
+        let mut accepted_from_batch = false;
+        for resource_metrics in resources {
+            let attributes: BTreeMap<String, Value> = resource_metrics["resource"]["attributes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|attribute| {
+                    Some((
+                        attribute["key"].as_str()?.to_owned(),
+                        otel_attribute(attribute)?,
+                    ))
+                })
+                .collect();
+            let pid = attributes
+                .get("process.pid")
+                .and_then(|value| {
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_str()?.parse::<u64>().ok())
+                })
+                .and_then(|pid| u32::try_from(pid).ok());
+            let host = attributes
+                .get("host.name")
+                .or_else(|| attributes.get("host.id"))
+                .and_then(Value::as_str)
+                .filter(|host| !host.trim().is_empty())
+                .map(str::to_owned);
+            let process = attributes
+                .get("process.executable.name")
+                .or_else(|| attributes.get("process.command"))
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_owned);
+            let (Some(pid), Some(host)) = (pid, host) else {
+                continue;
+            };
+            let Some(scopes) = resource_metrics["scopeMetrics"].as_array() else {
+                continue;
+            };
+            for scope in scopes {
+                let Some(metrics) = scope["metrics"].as_array() else {
+                    continue;
+                };
+                for metric in metrics {
+                    let Some(name) = metric["name"]
+                        .as_str()
+                        .filter(|name| name.starts_with("process."))
+                    else {
+                        continue;
+                    };
+                    if name.len() > 128 {
+                        return Err(Error::Failed("OpenTelemetry metric name exceeds limit"));
+                    }
+                    let points = metric["gauge"]["dataPoints"]
+                        .as_array()
+                        .or_else(|| metric["sum"]["dataPoints"].as_array());
+                    let Some(points) = points else {
+                        continue;
+                    };
+                    for point in points {
+                        let Some(timestamp_ns) = unix_nanos(&point["timeUnixNano"]) else {
+                            continue;
+                        };
+                        let number = point.get("asDouble").and_then(Value::as_f64).or_else(|| {
+                            point.get("asInt").and_then(|value| {
+                                value
+                                    .as_i64()
+                                    .or_else(|| value.as_str()?.parse::<i64>().ok())
+                                    .map(|number| number as f64)
+                            })
+                        });
+                        let Some(number) = number.filter(|number| number.is_finite()) else {
+                            continue;
+                        };
+                        let key = (host.clone(), pid, timestamp_ns);
+                        if !samples.contains_key(&key) && samples.len() >= MAX_RECORDS {
+                            return Err(Error::Failed(
+                                "OpenTelemetry process import exceeds record limit",
+                            ));
+                        }
+                        let sample = samples.entry(key).or_default();
+                        sample.host = Some(host.clone());
+                        sample.process = process.clone();
+                        if !sample.metrics.contains_key(name) && sample.metrics.len() >= 64 {
+                            return Err(Error::Failed(
+                                "OpenTelemetry process sample exceeds metric limit",
+                            ));
+                        }
+                        let values = sample.metrics.entry(name.to_owned()).or_default();
+                        if values.len() >= 32 {
+                            return Err(Error::Failed(
+                                "OpenTelemetry process sample exceeds value limit",
+                            ));
+                        }
+                        values.push(json!(number));
+                        if name == "process.uptime" && number >= 0.0 {
+                            sample.uptime_seconds = Some(number);
+                        }
+                        accepted_from_batch = true;
+                    }
+                }
+            }
+        }
+        if !accepted_from_batch {
+            output.push_str("{}\n");
+        }
+    }
+
+    for ((host, pid, timestamp_ns), sample) in samples {
+        let seconds = timestamp_ns.div_euclid(1_000_000_000);
+        let nanos = timestamp_ns.rem_euclid(1_000_000_000) as u32;
+        let Some(timestamp) = chrono::DateTime::from_timestamp(seconds, nanos) else {
+            output.push_str("{}\n");
+            continue;
+        };
+        let metric_text = sample
+            .metrics
+            .iter()
+            .map(|(name, values)| {
+                format!(
+                    "{name}={}",
+                    values
+                        .iter()
+                        .map(Value::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let process_instance = sample.uptime_seconds.map(|uptime| {
+            let started = timestamp_ns.saturating_sub((uptime * 1_000_000_000.0) as i64);
+            format!("pid-{pid}-started-{started}")
+        });
+        let record = json!({
+            "timestamp": timestamp.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            "message": format!("OpenTelemetry process sample {metric_text}"),
+            "host": host,
+            "process": sample.process,
+            "pid": pid,
+            "process_instance": process_instance
+        });
+        let record = record.to_string();
+        if record.len() > MAX_RECORD || output.len().saturating_add(record.len() + 1) > MAX_FILE {
+            return Err(Error::Failed(
+                "OpenTelemetry process import exceeds size limit",
+            ));
+        }
+        output.push_str(&record);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
 impl PreparedImport<'_> {
     /// Protect both input files before SQLite can initialize or recover the store.
     pub fn execute(self, database: Option<&Path>) -> Result<Value> {
@@ -823,7 +1018,13 @@ impl Store {
         let input = bounded_file(options.path, MAX_FILE)?;
         let input =
             std::str::from_utf8(&input).map_err(|_| Error::Failed("input must be UTF-8"))?;
-        let framed_input = input.strip_prefix('\u{feff}').unwrap_or(input);
+        let transformed_input;
+        let framed_input = if matches!(options.adapter, Adapter::Otel) {
+            transformed_input = otel_process_records(input.trim_start_matches('\u{feff}'))?;
+            transformed_input.as_str()
+        } else {
+            input.strip_prefix('\u{feff}').unwrap_or(input)
+        };
         let text_year = if matches!(options.adapter, Adapter::Syslog) {
             Some(crate::textlog::file_year(
                 std::fs::metadata(options.path)?.modified()?,

@@ -1,6 +1,6 @@
 # Specula
 
-![Specula Banner](docs/banner.png)
+![Specula Banner](docs/images/banner.png)
 
 <!-- readme-gen:start:hook -->
 **Investigate exported logs. See what changed. Follow the evidence.**
@@ -17,6 +17,7 @@ Specula is an offline command-line tool for inspecting local log exports. It imp
 | **Compare activity** | Build a historical baseline from a window you choose. Specula reports changes only when the source coverage and history support a comparison. |
 | **Inspect findings** | Read the evidence, detector reasoning, and uncertainty behind each finding. Findings are leads for review, not confirmed incidents. |
 | **Browse visually** | Explore sources, inferred application hints, findings, and records in an interactive offline graph. Switch to a filterable timeline to review records in time order. Connections provide context; they do not prove causation. |
+| **Track local processes** | Opt in to OpenTelemetry process sampling, then correlate host/PID matches with nearby log activity. |
 | **Keep data local** | Store imports and analysis in SQLite. The HTML graph is self-contained and does not call an external rendering service. |
 <!-- readme-gen:end:features -->
 
@@ -85,7 +86,7 @@ Specula compares activity only when the selected history and source coverage sup
 <!-- readme-gen:start:privacy -->
 ## Privacy and data handling
 
-Specula processes exported logs locally. It does not collect live system logs or transmit investigation data to an external service. Pattern-based redaction and optional field masking reduce exposure, but do not guarantee that every sensitive value is removed.
+Specula processes exported logs and OpenTelemetry process metrics locally. The Collector is installed and started only through explicit `specula otel` commands on macOS or Linux. Installation downloads the official Collector binary; collection writes to a private local file and does not transmit investigation data to an external service. Pattern-based redaction and optional field masking reduce exposure, but do not guarantee that every sensitive value is removed.
 
 Treat the SQLite database, reports, and exported HTML as potentially sensitive because they can contain log excerpts.
 <!-- readme-gen:end:privacy -->
@@ -110,7 +111,8 @@ docs/                Command reference and investigation guidance
 <!-- readme-gen:start:health -->
 ## Project checks
 
-- Automated tests are included in `tests/` and `evaluation/`.
+- Run the Rust test suite with `cargo test`.
+- Run the synthetic Python checks using the commands in [evaluation/README.md](evaluation/README.md).
 - No CI workflow is configured in this repository.
 <!-- readme-gen:end:health -->
 
@@ -118,9 +120,11 @@ docs/                Command reference and investigation guidance
 
 - [Command reference, input formats, privacy, and analysis limits](docs/specula.md)
 - [Investigating with an agent](docs/agent-investigation.md)
-- [Synthetic evaluation report](docs/specula-evaluation.md)
-- [Synthetic robustness checks](docs/specula-robustness.md)
 - [Changelog](CHANGELOG.md)
+
+## Developer resources
+
+- [Evaluation lab, synthetic checks, and historical report](evaluation/README.md)
 
 <!-- readme-gen:start:footer -->
 ---

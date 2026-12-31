@@ -80,6 +80,15 @@ fn relationship(
     if crate::context::same_process_identity(tx, anchor, other)? {
         return Ok(Some("shared_process_instance"));
     }
+    let same_host_pid = anchor["facts"]["pid"]
+        .as_u64()
+        .zip(other["facts"]["pid"].as_u64())
+        .is_some_and(|(first, second)| first == second)
+        && anchor["resource"]["host"] == other["resource"]["host"]
+        && anchor["resource"]["host"].is_string();
+    if same_host_pid {
+        return Ok(Some("pid_time_candidate"));
+    }
     if token.is_some_and(|t| {
         other["redacted_sample"]
             .as_str()
@@ -137,6 +146,10 @@ impl Store {
                 "SELECT id FROM events WHERE id<>?1 AND origin_ns BETWEEN ?2 AND ?3
                  AND ((?4 IS NOT NULL AND instr(lower(sample),?4)>0)
                    OR (?5 IS NOT NULL AND trace=?5)
+                   OR (json_extract(facts,'$.pid') IS NOT NULL
+                     AND json_extract(facts,'$.pid')=(SELECT json_extract(facts,'$.pid') FROM events WHERE id=?1)
+                     AND json_extract(resource_identity,'$.host') IS NOT NULL
+                     AND json_extract(resource_identity,'$.host')=(SELECT json_extract(resource_identity,'$.host') FROM events WHERE id=?1))
                    OR (json_extract(resource_identity,'$.host') IS NOT NULL
                      AND json_extract(resource_identity,'$.process_instance') IS NOT NULL
                      AND json_extract(resource_identity,'$.host')=(SELECT json_extract(resource_identity,'$.host') FROM events WHERE id=?1)
@@ -169,10 +182,10 @@ impl Store {
                     continue;
                 }
                 *count += 1;
-                let class = if relation == "text_match_and_time" {
-                    "application_context"
-                } else {
-                    "shared_identifier"
+                let class = match relation {
+                    "text_match_and_time" => "application_context",
+                    "pid_time_candidate" => "uncertain_process_candidate",
+                    _ => "shared_identifier",
                 };
                 // Text matches describe possible application context, not a step in the anchor activity.
                 let record_stage = if class == "shared_identifier" {
@@ -223,7 +236,7 @@ impl Store {
         }
         Ok(
             json!({"schema_version":1,"source":source,"offset":offset,"activities":groups,
-            "note":"Stage and component hints come from message text. Shared identifiers or nearby text do not establish causation. Search is limited to 30 seconds, 100 candidates and five related records per anchor. Initiator, purpose and outcome may be unknown."}),
+            "note":"Stage and component hints come from message text. PID and host matches within 30 seconds are candidates only because PIDs can be reused; they do not establish a process instance or causation. Other shared identifiers and nearby text also do not establish causation. Search is limited to 30 seconds, 100 candidates and five related records per anchor. Initiator, purpose and outcome may be unknown."}),
         )
     }
 }

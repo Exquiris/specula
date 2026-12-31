@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,30 @@ fn specula(db: &Path) -> Command {
     command
 }
 
+fn otel_command(db: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut command = specula(db);
+    command
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("xdg-data"))
+        .args(args);
+    command
+}
+
+fn otel_state(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/Specula/otel")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        home.join("xdg-data/specula/otel")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        home.join("unsupported/otel")
+    }
+}
+
 fn import(db: &Path, path: &Path) -> Command {
     let mut command = specula(db);
     command
@@ -32,7 +56,11 @@ fn import(db: &Path, path: &Path) -> Command {
 }
 
 fn report(output: Output) -> Value {
-    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -1072,6 +1100,252 @@ fn process_view_separates_reused_pids_and_unresolved_records() {
     assert_eq!(result["records"][1]["identity_group"], 2);
     assert!(result["records"][2]["identity_group"].is_null());
     assert_eq!(result["records"][2]["identity_status"], "unresolved");
+}
+
+#[test]
+fn otel_process_metrics_import_as_process_evidence_with_instance_identity() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("otel-metrics.jsonl");
+    fs::write(
+        &input,
+        concat!(
+            "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[",
+            "{\"key\":\"host.name\",\"value\":{\"stringValue\":\"workstation\"}},",
+            "{\"key\":\"process.pid\",\"value\":{\"intValue\":\"42\"}},",
+            "{\"key\":\"process.executable.name\",\"value\":{\"stringValue\":\"worker\"}},",
+            "{\"key\":\"process.command_line\",\"value\":{\"stringValue\":\"worker --token private-value\"}}]},",
+            "\"scopeMetrics\":[{\"metrics\":[",
+            "{\"name\":\"process.uptime\",\"gauge\":{\"dataPoints\":[{\"timeUnixNano\":\"1738411200000000000\",\"asDouble\":120},{\"timeUnixNano\":\"1738411215000000000\",\"asDouble\":135}]}},",
+            "{\"name\":\"process.memory.usage\",\"gauge\":{\"dataPoints\":[{\"timeUnixNano\":\"1738411200000000000\",\"asInt\":\"4096\"},{\"timeUnixNano\":\"1738411215000000000\",\"asInt\":\"8192\"}]}}]}]}]}\n"
+        ),
+    )
+    .unwrap();
+
+    let imported = report(
+        specula(&db)
+            .args([
+                "import",
+                "--source",
+                "otel",
+                "--source-id",
+                "local-processes",
+            ])
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(imported["accounting"]["accepted"], 2, "{imported}");
+
+    let processes = report(
+        specula(&db)
+            .args([
+                "process",
+                "--source",
+                "local-processes",
+                "--pid",
+                "42",
+                "--from",
+                "2025-02-01T00:00:00Z",
+                "--to",
+                "2025-02-02T00:00:00Z",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(processes["records"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        processes["records"][0]["identity_status"],
+        "host_and_process_instance_supplied"
+    );
+    assert_eq!(
+        processes["records"][0]["record"]["resource"]["process"],
+        "worker"
+    );
+    assert_eq!(
+        processes["records"][0]["identity_group"],
+        processes["records"][1]["identity_group"]
+    );
+    assert!(
+        processes["records"][0]["record"]["redacted_sample"]
+            .as_str()
+            .unwrap()
+            .contains("process.memory.usage")
+    );
+    let saved = processes.to_string();
+    assert!(!saved.contains("private-value"));
+
+    let application_log = folder.path().join("application.ndjson");
+    fs::write(
+        &application_log,
+        "{\"timestamp\":\"2025-02-01T12:00:10Z\",\"message\":\"service did work\",\"host\":\"workstation\",\"pid\":42}\n",
+    )
+    .unwrap();
+    assert!(
+        specula(&db)
+            .args(["import", "--source", "json", "--source-id", "application"])
+            .arg(&application_log)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let activity = report(
+        specula(&db)
+            .args(["activity", "--source", "application"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        activity["activities"][0]["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |related| related["record"]["source_id"] == "local-processes"
+                    && related["relationship"] == "pid_time_candidate"
+            )
+    );
+}
+
+#[test]
+fn otel_import_accounts_for_batches_without_process_identity() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("host-metrics.jsonl");
+    fs::write(&input, "{\"resourceMetrics\":[]}\n").unwrap();
+    let imported = report(
+        specula(&db)
+            .args([
+                "import",
+                "--source",
+                "otel",
+                "--source-id",
+                "local-processes",
+            ])
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(imported["accounting"]["accepted"], 0);
+    assert_eq!(imported["accounting"]["rejected"], 1);
+    assert_eq!(
+        imported["accounting"]["rejection_reasons"]["missing_or_invalid_timestamp"],
+        1
+    );
+}
+
+#[test]
+fn otel_lifecycle_commands_are_opt_in_and_validate_before_download() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let invalid_version = otel_command(
+        &db,
+        folder.path(),
+        &["otel", "install", "--version", "../../unexpected"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(invalid_version.status.code(), Some(2));
+
+    let start = otel_command(&db, folder.path(), &["otel", "start"])
+        .output()
+        .unwrap();
+    assert_eq!(start.status.code(), Some(1));
+    assert!(!otel_state(folder.path()).join("config.yaml").exists());
+
+    let stop = report(
+        otel_command(&db, folder.path(), &["otel", "stop"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(stop["status"], "not_running");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn otel_lifecycle_manages_local_process_and_preserves_sampling_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let state = otel_state(folder.path());
+    fs::create_dir_all(&state).unwrap();
+    let collector = state.join("otelcol-contrib");
+    fs::write(&collector, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
+    fs::set_permissions(&collector, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let started = report(
+        otel_command(&db, folder.path(), &["otel", "start"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(started["status"], "started");
+    let config = fs::read_to_string(state.join("config.yaml")).unwrap();
+    assert!(config.contains("collection_interval: 15s"));
+    assert!(config.contains("readers: []"));
+    assert!(
+        config.contains(
+            state
+                .join("process-metrics.jsonl")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+
+    let stopped = report(
+        otel_command(&db, folder.path(), &["otel", "stop"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(stopped["status"], "stopped");
+    fs::write(state.join("process-metrics.jsonl"), "saved export\n").unwrap();
+    fs::write(state.join("collector.log"), "saved log\n").unwrap();
+
+    let removed = report(
+        otel_command(&db, folder.path(), &["otel", "remove"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(removed["status"], "removed");
+    assert!(!collector.exists());
+    assert!(state.join("config.yaml").exists());
+    assert_eq!(
+        fs::read_to_string(state.join("process-metrics.jsonl")).unwrap(),
+        "saved export\n"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("collector.log")).unwrap(),
+        "saved log\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn otel_stop_refuses_to_signal_an_unmanaged_process_from_a_pid_file() {
+    use std::process::Stdio;
+
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let state = otel_state(folder.path());
+    fs::create_dir_all(&state).unwrap();
+    let mut unrelated = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    fs::write(state.join("collector.pid"), unrelated.id().to_string()).unwrap();
+
+    let stopped = otel_command(&db, folder.path(), &["otel", "stop"])
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(1));
+    assert!(unrelated.try_wait().unwrap().is_none());
+
+    unrelated.kill().unwrap();
+    unrelated.wait().unwrap();
 }
 
 #[test]

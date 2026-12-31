@@ -1,4 +1,5 @@
 mod collect;
+mod otel;
 mod presentation;
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
@@ -44,6 +45,11 @@ enum Color {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage opt in OpenTelemetry process sampling
+    Otel {
+        #[command(subcommand)]
+        command: otel::CommandAction,
+    },
     /// Import a local log and analyse its observed time range
     Investigate {
         file: PathBuf,
@@ -92,7 +98,7 @@ enum Command {
         #[arg(long = "path")]
         paths: Vec<PathBuf>,
     },
-    /// Import one local JSON array or NDJSON export
+    /// Import a local structured log or OTLP JSON metrics export
     Import {
         #[arg(long)]
         source: Adapter,
@@ -284,6 +290,7 @@ fn collection_progress(completed: usize, total: usize, source: &str) {
 fn run(cli: Cli) -> Result<Value> {
     let open = || Store::open(cli.db.as_deref());
     match cli.command {
+        Command::Otel { command } => otel::run(command),
         Command::Clear { yes } => {
             let path = cli
                 .db
@@ -726,6 +733,7 @@ fn main() -> ExitCode {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         let is_import = matches!(&cli.command, Command::Import { .. });
         let kind = match &cli.command {
+            Command::Otel { .. } => "otel",
             Command::Clear { .. } => "clear",
             Command::Collect { .. } => "collect",
             Command::Investigate { .. } => "investigate",

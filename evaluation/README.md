@@ -49,7 +49,7 @@ metric does not establish incident-level precision. Without eligible coverage
 or history the detector may abstain. Do not invent a coverage declaration to
 make the benchmark pass.
 
-## 2. Local Mac pilot
+## 2. Local host pilot
 
 Check coverage before choosing windows. Existing stores are opened read-only.
 The coverage check requires a clean declaration scoped to the source for each
@@ -66,7 +66,7 @@ Use separate historical and investigation exports in a fresh private store.
 Declare coverage on import only when the export scope and interval are known
 complete. Build a baseline on the historical window, then analyse the later
 window with that baseline. A file's first and last timestamps do not establish
-coverage. See [CLI guide](specula.md) for import and baseline commands.
+coverage. See the [CLI guide](../docs/specula.md) for import and baseline commands.
 
 The review sheet includes comparative findings only. Use
 `--include-observations` to review severity-only observations explicitly.
@@ -144,9 +144,42 @@ evaluating a held-out window.
 
 ```sh
 cargo build --locked --offline
+python3 -B -m unittest evaluation.test_run -v
 SPECULA_BINARY="$PWD/target/debug/specula" python3 -B -m unittest evaluation.test_lab -v
+python3 -B -m evaluation.robustness
 ```
 
 The integration tests use synthetic temporary stores. Keep generated reports,
 review sheets and variants private. Remove them when finished. No external
 dataset, private log or model dependency is bundled.
+
+## Robustness checks
+
+The separate robustness suite checks whether source isolation and input order
+change results for authored, explicitly identified synthetic events. It uses
+fresh temporary SQLite stores and invokes the CLI for every operation.
+
+```sh
+cargo build --locked --offline
+python3 -B -m evaluation.robustness
+```
+
+Use `--binary PATH` to select another build. Run Python without optimization
+because assertions are part of the check.
+
+The fixture includes a routine source, a volume burst, a changed destination
+and explicit errors. It compares the full result signatures after two seeded
+shuffles of both records and source import order, then checks each source in
+isolation. Signatures include detector names, priority components, observation
+counts and comparisons, and all paginated evidence IDs. Per-analysis IDs and
+import positions are intentionally excluded because they can change on reorder.
+
+This tests invariance on one small synthetic fixture. It does not establish
+accuracy on real logs, adversarial input coverage, or general order invariance.
+The frozen chronological holdout remains unchanged.
+
+## Historical report
+
+The [Phase A evaluation snapshot](reports/phase-a-2026-12-31.md) records results
+from a dated local run. Its timings, source hashes and review notes describe
+that snapshot and are not a current evaluation of later revisions.

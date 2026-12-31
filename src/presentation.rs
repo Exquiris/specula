@@ -277,6 +277,29 @@ fn style_line(line: &str) -> String {
 pub fn render(kind: &str, report: &Value, color: bool) -> String {
     let mut out = String::new();
     match kind {
+        "otel" => {
+            let _ = writeln!(
+                out,
+                "OpenTelemetry · {}",
+                label(&report["status"], "unknown")
+            );
+            if let Some(version) = report["version"].as_str() {
+                let _ = writeln!(out, "  Version: {version}");
+            }
+            if let Some(pid) = report["pid"].as_u64() {
+                let _ = writeln!(out, "  Collector PID: {pid}");
+            }
+            if let Some(path) = report["collector"].as_str() {
+                let _ = writeln!(out, "  Binary: {}", safe(path));
+            }
+            if let Some(path) = report["metrics_file"].as_str() {
+                let _ = writeln!(out, "  Process metrics: {}", safe(path));
+            }
+            if let Some(paths) = report["preserved"].as_array() {
+                let values = paths.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+                let _ = writeln!(out, "  Preserved: {}", values.join(", "));
+            }
+        }
         "clear" => {
             let _ = writeln!(out, "Store clear · {}", label(&report["status"], "unknown"));
             if let Some(bytes) = report["before_bytes"].as_u64() {
@@ -782,7 +805,7 @@ pub fn render(kind: &str, report: &Value, color: bool) -> String {
                 .replace('>', r"\u003e")
                 .replace('\u{2028}', r"\u2028")
                 .replace('\u{2029}', r"\u2029");
-            let logo = include_str!("../docs/logo.svg");
+            let logo = include_str!("../docs/images/logo.svg");
             return include_str!("graph.html")
                 .replace("__SPECULA_GRAPH_DATA__", &data)
                 .replace("__SPECULA_LOGO__", logo);
