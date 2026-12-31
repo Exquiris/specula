@@ -2,8 +2,10 @@
 
 Notable project and product changes, newest first.
 
-## Unreleased
+## 0.0.1 — 2026-12-31
 
+- Add Graph and Timeline exploration modes with text, severity, source, and
+  local-time filters. Match the graph export's palette to Exquiris branding.
 - Add explicit field redaction to guided investigations and local collection,
   and accept operator-attested coverage for guided investigations. Add a CLI
   regression that checks the real stored evidence remains redacted.
