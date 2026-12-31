@@ -58,13 +58,13 @@ Keep the database and exported HTML private: they contain redacted log excerpts,
 
 The graph connects sources, application hints, findings, and supporting records. Select a node to inspect its details.
 
-![Specula investigation graph showing the overview linked to raw logs and application nodes](docs/graph.png)
+![Specula investigation graph showing the overview linked to raw logs and application nodes](docs/images/graph.png)
 
 The overview contains a bounded sample of records. Use a source graph and its page offset to inspect additional records.
 
 The timeline lists records oldest first. Filter by severity, source, text, or local time range, then select a record to open its details.
 
-![Specula timeline showing eight ordered log records, severity markers, and time filters](docs/timeline.png)
+![Specula timeline showing eight ordered log records, severity markers, and time filters](docs/images/timeline.png)
 <!-- readme-gen:end:screenshots -->
 
 <!-- readme-gen:start:architecture -->
