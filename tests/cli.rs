@@ -5,6 +5,18 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+// Promote synthetic saved observations to comparative findings for graph fixture tests.
+fn comparative_graph_fixture(db: &Path) {
+    let connection = rusqlite::Connection::open(db).unwrap();
+    let updated = connection
+        .execute(
+            r#"UPDATE findings SET report=json_set(report,'$.detectors',json('["count_change"]'))"#,
+            [],
+        )
+        .unwrap();
+    assert!(updated > 0);
+}
+
 fn specula(db: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_specula"));
     command.arg("--db").arg(db);
@@ -606,4 +618,1118 @@ fn invalid_arguments_are_rejected_before_opening_the_store() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn rejected_text_import_explains_expected_format_without_echoing_input() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("wifi.log");
+    fs::write(&input, "synthetic-private-text\n").unwrap();
+    let output = import(&db, &input).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let result = report(output);
+    assert_eq!(result["accounting"]["accepted"], 0);
+    assert!(stderr.contains("Plain-text .log files are unsupported"));
+    assert!(stderr.contains("no usable records"));
+    assert!(!stderr.contains("synthetic-private-text"));
+}
+
+#[test]
+fn readable_output_explains_empty_analysis_and_preserves_json_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let args = [
+        "analyse",
+        "--baseline",
+        "none",
+        "--from",
+        "2025-01-01T00:00:00Z",
+        "--to",
+        "2025-01-02T00:00:00Z",
+    ];
+    let output = specula(&db)
+        .args(["--output", "text"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Events in window: 0"));
+    assert!(text.contains("Check import acceptance and the date range"));
+    let output = specula(&db)
+        .args(["--output", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let result = report(output);
+    assert_eq!(result["analysis_data_state"], "no_events");
+}
+
+#[test]
+fn investigate_text_log_reports_patterns_and_analysis() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("launchd.log");
+    fs::write(&input, "2025-02-01 12:00:00Z host launchd[1]: synthetic start\n2025-02-01 12:01:00Z host launchd[1]: synthetic start\ninvalid line\n").unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["adapter"], "syslog");
+    assert_eq!(result["import"]["accounting"]["accepted"], 2);
+    assert_eq!(result["import"]["accounting"]["rejected"], 1);
+    assert_eq!(result["analysis"]["analysis_event_count"], 2);
+    assert_eq!(result["patterns"][0]["count"], 2);
+    let output = specula(&db)
+        .args(["--output", "text", "--color", "always", "investigate"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Common activity"));
+    assert!(text.contains("\u{1b}[1;36m"));
+}
+
+#[test]
+fn investigate_unrecognized_text_skips_analysis() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("unknown.log");
+    fs::write(&input, "unrecognized log line\n").unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    assert!(result["analysis"].is_null());
+    assert_eq!(result["import"]["accounting"]["accepted"], 0);
+}
+
+#[test]
+fn investigate_weekday_timestamp_log() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("wifi.log");
+    fs::write(
+        &input,
+        "Tue Feb  4 12:00:00.123 [wifi]/123 synthetic event\n",
+    )
+    .unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["import"]["accounting"]["accepted"], 1);
+    assert_eq!(result["analysis"]["analysis_event_count"], 1);
+    assert!(result["timestamp_note"].as_str().unwrap().contains("UTC"));
+}
+
+#[test]
+fn investigation_scopes_sources_and_extracts_warnings() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let first = folder.path().join("launchd.log");
+    let second = folder.path().join("wifi.log");
+    fs::write(
+        &first,
+        "2025-02-01 12:00:00Z (system/example) <Warning>: lookup failed\n",
+    )
+    .unwrap();
+    fs::write(&second, "2025-02-01 12:00:00Z [airport]/1 @[123.456] Health check alive fault[0]\n2025-02-01 12:00:01Z [airport]/2 @[124.456] Health check alive fault[0]\n").unwrap();
+    let run = |path: &Path, all: bool| {
+        let mut cmd = specula(&db);
+        cmd.args(["--output", "json", "investigate"]).arg(path);
+        if all {
+            cmd.arg("--all-sources");
+        }
+        report(cmd.output().unwrap())
+    };
+    let launchd = run(&first, false);
+    assert_eq!(launchd["attention"]["levels"]["warning"], 1);
+    let wifi = run(&second, false);
+    assert_eq!(wifi["analysis"]["analysis_event_count"], 2);
+    assert_eq!(wifi["attention"]["unique_patterns"], 1);
+    let all = run(&second, true);
+    assert_eq!(all["analysis"]["analysis_event_count"], 3);
+}
+
+#[test]
+fn suggests_only_attested_prior_history_without_approving_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let history = folder.path().join("history.ndjson");
+    let coverage = folder.path().join("coverage.json");
+    let current = folder.path().join("current.ndjson");
+    write_records(&history, 12);
+    fs::write(&coverage, r#"{"from":"2025-01-01T00:00:00Z","to":"2025-01-02T00:00:00Z","scope":"synthetic","complete":true}"#).unwrap();
+    let output = import(&db, &history)
+        .arg("--coverage")
+        .arg(coverage)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    fs::write(
+        &current,
+        "{\"timestamp\":\"2025-01-03T00:00:00Z\",\"message\":\"current\"}\n",
+    )
+    .unwrap();
+    let result = report(
+        specula(&db)
+            .args([
+                "--output",
+                "json",
+                "investigate",
+                "--source-id",
+                "synthetic",
+            ])
+            .arg(current)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["baseline_candidate"]["events"], 12);
+    assert!(result["analysis"]["baseline_id"].is_null());
+}
+
+#[test]
+fn explain_shows_evidence_timeline_and_nearby_records() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("launchd.log");
+    fs::write(
+        &input,
+        concat!(
+            "2025-02-01 12:00:00Z (system/example [123]) <Notice>: starting\n",
+            "2025-02-01 12:00:01Z (system/example [123]) <Error>: synthetic failure\n",
+            "2025-02-01 12:00:02Z (system/example [123]) <Notice>: retrying\n",
+            "2025-02-01 12:00:03Z (system/example [123]) <Error>: synthetic failure\n"
+        ),
+    )
+    .unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let id = result["findings"]["findings"][0]["id"].as_str().unwrap();
+    let explained = report(
+        specula(&db)
+            .args(["--output", "json", "explain", id])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(explained["context"]["matching_pattern"]["count"], 2);
+    assert!(
+        explained["context"]["nearby"][0]["neighbours"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 1
+    );
+    assert_eq!(
+        explained["context"]["nearby"][0]["attribution_hint"]["service_mentioned"],
+        "example"
+    );
+    for command in ["timeline", "related"] {
+        let result = report(
+            specula(&db)
+                .args(["--output", "json", command, id])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(result["matching_pattern"]["count"], 2);
+    }
+    let output = specula(&db)
+        .args(["--output", "text", "explain", id])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Why this was flagged")
+    );
+}
+
+#[test]
+fn severity_is_an_observation_and_diagrams_export_locally() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("launchd.log");
+    fs::write(&input, "2025-02-01 12:00:00Z <Error>: synthetic failure\n2025-02-01 13:00:00Z <Warning>: synthetic warning\n").unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["rollup"]["counts"]["observation_groups"], 2);
+    assert_eq!(result["rollup"]["counts"]["finding_groups"], 0);
+    let analysis = result["analysis"]["analysis_id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let finding = result["findings"]["findings"][0]["id"].as_str().unwrap();
+    let observations = report(
+        specula(&db)
+            .args(["--output", "json", "observations", "--analysis", &analysis])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(observations["counts"]["observation_groups"], 2);
+    let mermaid = specula(&db)
+        .args(["diagram", "--analysis", &analysis])
+        .output()
+        .unwrap();
+    assert!(mermaid.status.success());
+    assert!(
+        String::from_utf8(mermaid.stdout)
+            .unwrap()
+            .starts_with("xychart-beta")
+    );
+    let svg = specula(&db)
+        .args(["diagram", finding, "--format", "svg"])
+        .output()
+        .unwrap();
+    assert!(svg.status.success());
+    let svg = String::from_utf8(svg.stdout).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(svg.trim_end().ends_with("</svg>"));
+}
+
+#[test]
+fn comparative_detector_is_a_lead() {
+    assert_eq!(
+        specula::assessment_class(&serde_json::json!({"detectors":["provisional_high_severity"]})),
+        "observation"
+    );
+    assert_eq!(
+        specula::assessment_class(
+            &serde_json::json!({"detectors":["count_change","provisional_high_severity"]})
+        ),
+        "finding"
+    );
+}
+
+#[test]
+fn interactive_graph_contains_navigable_evidence_and_safe_html() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("launchd.log");
+    fs::write(
+        &input,
+        concat!(
+            "2025-02-01 12:00:00Z <Notice>: starting\n",
+            "2025-02-01 12:00:01Z <Error>: synthetic </script><script>alert(1)</script>\n",
+            "2025-02-01 12:00:02Z <Notice>: retry\n"
+        ),
+    )
+    .unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let id = result["findings"]["findings"][0]["id"].as_str().unwrap();
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", id])
+            .output()
+            .unwrap(),
+    );
+    let nodes = graph["nodes"].as_array().unwrap();
+    assert!(nodes.iter().any(|n| n["relation"] == "supporting record"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["relation"].as_str().unwrap().contains("nearby"))
+    );
+    let output = specula(&db).args(["graph", id]).output().unwrap();
+    assert!(output.status.success());
+    let html = String::from_utf8(output.stdout).unwrap();
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("\\u003c/script"));
+    assert!(!html.contains("synthetic </script><script>alert(1)</script>"));
+    assert!(html.contains("Interactive investigation graph"));
+    let analysis = result["analysis"]["analysis_id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--analysis", &analysis])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "source")
+    );
+}
+
+#[test]
+fn process_view_separates_reused_pids_and_unresolved_records() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("events.ndjson");
+    fs::write(&input, concat!(
+        "{\"timestamp\":\"2025-02-01T12:00:00Z\",\"message\":\"first\",\"host\":\"host-a\",\"pid\":42,\"process_instance\":\"start-a\"}\n",
+        "{\"timestamp\":\"2025-02-01T12:01:00Z\",\"message\":\"second\",\"host\":\"host-a\",\"pid\":42,\"process_instance\":\"start-b\"}\n",
+        "{\"timestamp\":\"2025-02-01T12:02:00Z\",\"message\":\"third\",\"pid\":42}\n"
+    )).unwrap();
+    assert!(
+        specula(&db)
+            .args(["import", "--source", "json", "--source-id", "audit"])
+            .arg(&input)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let result = report(
+        specula(&db)
+            .args([
+                "--output",
+                "json",
+                "process",
+                "--source",
+                "audit",
+                "--pid",
+                "42",
+                "--from",
+                "2025-02-01T00:00:00Z",
+                "--to",
+                "2025-02-02T00:00:00Z",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["records"][0]["identity_group"], 1);
+    assert_eq!(result["records"][1]["identity_group"], 2);
+    assert!(result["records"][2]["identity_group"].is_null());
+    assert_eq!(result["records"][2]["identity_status"], "unresolved");
+}
+
+#[test]
+fn finding_graph_includes_process_candidates_or_explicit_unknown() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("audit.ndjson");
+    fs::write(&input, concat!(
+        "{\"timestamp\":\"2025-02-01T12:00:00Z\",\"message\":\"failure\",\"severity\":\"error\",\"host\":\"host-a\",\"pid\":42,\"process_instance\":\"start-a\"}\n",
+        "{\"timestamp\":\"2025-02-01T12:01:00Z\",\"message\":\"other\",\"host\":\"host-a\",\"pid\":42,\"process_instance\":\"start-a\"}\n"
+    )).unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate", "--source-id", "audit"])
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let id = result["findings"]["findings"][0]["id"].as_str().unwrap();
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", id])
+            .output()
+            .unwrap(),
+    );
+    let nodes = graph["nodes"].as_array().unwrap();
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["kind"] == "process" && n["details"]["pid"] == 42)
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["relation"] == "record with candidate PID")
+    );
+
+    let plain = folder.path().join("plain.log");
+    fs::write(
+        &plain,
+        "2025-02-01 12:00:00Z <Error>: no process information\n",
+    )
+    .unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(plain)
+            .output()
+            .unwrap(),
+    );
+    let id = result["findings"]["findings"][0]["id"].as_str().unwrap();
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", id])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "process" && n["relation"] == "structured evidence unavailable")
+    );
+}
+
+#[test]
+fn source_graph_pages_records_by_attention() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("demo.log");
+    let mut lines = String::new();
+    for i in 0..105 {
+        let level = if i == 0 {
+            "Error"
+        } else if i == 1 {
+            "Warning"
+        } else {
+            "Notice"
+        };
+        lines.push_str(&format!(
+            "2026-12-31T09:{:02}:{:02}Z (demo) <{level}>: sample {i}\n",
+            i / 60,
+            i % 60
+        ));
+    }
+    fs::write(&file, lines).unwrap();
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(&file)
+            .output()
+            .unwrap(),
+    );
+    let first = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--source", "demo"])
+            .output()
+            .unwrap(),
+    );
+    let nodes = first["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 101);
+    assert_eq!(nodes[1]["details"]["severity"], "error");
+    assert_eq!(nodes[2]["details"]["severity"], "warning");
+    let second = report(
+        specula(&db)
+            .args([
+                "--output", "json", "graph", "--source", "demo", "--offset", "100",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(second["nodes"].as_array().unwrap().len(), 6);
+    assert!(
+        !specula(&db)
+            .args(["graph", "--source", "missing"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn collect_list_is_non_importing() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("absent.sqlite3");
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "collect", "--list"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["list_only"], true);
+    assert!(result["sources"].is_array());
+    #[cfg(target_os = "macos")]
+    {
+        let paths: Vec<_> = result["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|source| source["path"].as_str())
+            .collect();
+        assert!(paths.contains(&"/var/log/com.apple.xpc.launchd/launchd.log"));
+        assert!(paths.contains(&"/var/log/wifi.log"));
+        assert!(!paths.contains(&"/var/log/launchd.log"));
+    }
+    assert!(!db.exists());
+}
+
+#[test]
+fn default_graph_overview_contains_collapsed_finding_branches() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("demo.log");
+    fs::write(
+        &file,
+        "2026-12-31T09:00:00Z (demo) <Error>: synthetic failed registration\n",
+    )
+    .unwrap();
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(file)
+            .output()
+            .unwrap(),
+    );
+    comparative_graph_fixture(&db);
+    let overview = report(
+        specula(&db)
+            .args(["--output", "json", "graph"])
+            .output()
+            .unwrap(),
+    );
+    let nodes = overview["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["kind"], "overview");
+    let raw = nodes.iter().find(|n| n["kind"] == "raw_logs").unwrap();
+    let source = nodes
+        .iter()
+        .find(|n| n["parent"] == raw["id"] && n["kind"] == "source")
+        .unwrap();
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["parent"] == source["id"] && n["details"]["finding_id"].is_string())
+    );
+    assert!(nodes.iter().any(|n| n["kind"] == "event"));
+    let empty_page = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--offset", "30"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        empty_page["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["details"]["finding_id"].is_null())
+    );
+}
+
+#[test]
+fn default_database_is_relative_to_working_directory() {
+    let folder = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_specula"))
+        .current_dir(folder.path())
+        .args(["--output", "json", "graph"])
+        .output()
+        .unwrap();
+    report(output);
+    assert!(folder.path().join("specula.sqlite3").exists());
+    let output = Command::new(env!("CARGO_BIN_EXE_specula"))
+        .current_dir(folder.path())
+        .args(["--db", "other.sqlite3", "--output", "json", "graph"])
+        .output()
+        .unwrap();
+    report(output);
+    assert!(folder.path().join("other.sqlite3").exists());
+}
+
+#[test]
+fn overview_groups_sources_before_paging_findings() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    for name in ["wifi", "launchd"] {
+        let file = folder.path().join(format!("{name}.log"));
+        fs::write(
+            &file,
+            "2026-12-31T09:00:00Z (demo) <Error>: synthetic error\n",
+        )
+        .unwrap();
+        report(
+            specula(&db)
+                .args(["--output", "json", "investigate"])
+                .arg(file)
+                .output()
+                .unwrap(),
+        );
+    }
+    comparative_graph_fixture(&db);
+    let overview = report(
+        specula(&db)
+            .args(["--output", "json", "graph"])
+            .output()
+            .unwrap(),
+    );
+    let nodes = overview["nodes"].as_array().unwrap();
+    let raw = nodes.iter().find(|n| n["kind"] == "raw_logs").unwrap();
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["parent"] == 0 && n["kind"] == "applications")
+    );
+    let sources: Vec<_> = nodes
+        .iter()
+        .filter(|n| n["parent"] == raw["id"] && n["kind"] == "source")
+        .collect();
+    assert_eq!(sources.len(), 2);
+    for source in sources {
+        assert_eq!(source["kind"], "source");
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["parent"] == source["id"] && n["details"]["finding_id"].is_string())
+        );
+    }
+}
+
+#[test]
+fn clear_requires_confirmation_and_compacts_only_selected_store() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("demo.log");
+    fs::write(
+        &file,
+        "2026-12-31T09:00:00Z (demo) <Error>: synthetic error\n",
+    )
+    .unwrap();
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(&file)
+            .output()
+            .unwrap(),
+    );
+    let preview = report(
+        specula(&db)
+            .args(["--output", "json", "clear"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(preview["status"], "preview");
+    assert!(preview["before_bytes"].as_u64().unwrap() > 0);
+    assert!(preview["estimated_reclaim_bytes"].is_u64());
+    assert_eq!(events(&db), 1);
+    let cleared = report(
+        specula(&db)
+            .args(["--output", "json", "clear", "--yes"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(cleared["status"], "cleared");
+    assert_eq!(cleared["compacted"], true);
+    let before = cleared["before_bytes"].as_u64().unwrap();
+    let after = cleared["after_bytes"].as_u64().unwrap();
+    assert_eq!(
+        cleared["reclaimed_bytes"].as_u64().unwrap(),
+        before.saturating_sub(after)
+    );
+    assert_eq!(events(&db), 0);
+    assert!(file.exists());
+    assert!(db.exists());
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(file)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(events(&db), 1);
+}
+
+#[test]
+fn overview_embeds_additional_pages_for_offline_browsing() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("demo.log");
+    let lines: String = (0..45)
+        .map(|i| {
+            format!("2026-12-31T09:00:00Z (demo) <Error>: synthetic distinct error code A{i:03}\n")
+        })
+        .collect();
+    fs::write(&file, lines).unwrap();
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(file)
+            .output()
+            .unwrap(),
+    );
+    comparative_graph_fixture(&db);
+    let overview = report(
+        specula(&db)
+            .args(["--output", "json", "graph"])
+            .output()
+            .unwrap(),
+    );
+    let nodes = overview["nodes"].as_array().unwrap();
+    let source = nodes.iter().find(|n| n["kind"] == "source").unwrap();
+    let records = nodes.iter().filter(|n| n["parent"] == source["id"]).count();
+    assert!(records > 30 && records <= 300);
+    assert_eq!(source["details"]["overview_source"], true);
+}
+
+#[test]
+fn overview_exposes_unassessed_logs_and_application_hints() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("wifi.log");
+    fs::write(
+        &file,
+        "2026-12-31T09:00:00Z (Claude) <Notice>: loaded component from /Applications/Claude.app/Contents/MacOS/Claude\n",
+    )
+    .unwrap();
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(file)
+            .output()
+            .unwrap(),
+    );
+    let overview = report(
+        specula(&db)
+            .args(["--output", "json", "graph"])
+            .output()
+            .unwrap(),
+    );
+    let nodes = overview["nodes"].as_array().unwrap();
+    let raw = nodes.iter().find(|n| n["kind"] == "raw_logs").unwrap();
+    let source = nodes
+        .iter()
+        .find(|n| n["parent"] == raw["id"] && n["kind"] == "source")
+        .unwrap();
+    assert_eq!(source["details"]["source"], "wifi");
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["parent"] == source["id"] && n["kind"] == "records")
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["kind"] == "application" && n["title"] == "Claude")
+    );
+    let source_graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--source", "wifi"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        source_graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "event")
+    );
+}
+
+#[test]
+fn overview_groups_launchd_messages_and_uses_generated_user_source_hints() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let launchd = folder.path().join("launchd.log");
+    fs::write(
+        &launchd,
+        concat!(
+            "2026-12-31T09:00:00Z (launchd) <Error>: job not found, returning ENOSERVICE to alpha\n",
+            "2026-12-31T09:00:01Z (launchd) <Error>: Job not found, returning ENOSERVICE to beta\n",
+            "2026-12-31T09:00:02Z (launchd) <Error>: job not found for gamma\n",
+            "2026-12-31T09:00:03Z (launchd) <Error>: no client port found for delta\n",
+            "2026-12-31T09:00:04Z (launchd) <Error>: No client port found for epsilon\n",
+            "2026-12-31T09:00:05Z (launchd) <Error>: invalid client reply from port 44\n",
+            "2026-12-31T09:00:06Z (launchd) <Error>: Invalid client reply from port 44\n",
+            "2026-12-31T09:00:07Z (launchd) <Error>: invalid client reply from port 44\n",
+            "2026-12-31T09:00:08Z (launchd) <Error>: routine repeated launchd message\n",
+            "2026-12-31T09:00:09Z (launchd) <Error>: routine repeated launchd message\n"
+        ),
+    )
+    .unwrap();
+    report(
+        specula(&db)
+            .args([
+                "--output",
+                "json",
+                "investigate",
+                "--source-id",
+                "system-launchd",
+            ])
+            .arg(&launchd)
+            .output()
+            .unwrap(),
+    );
+    let claude = folder.path().join("claude.log");
+    fs::write(&claude, "2026-12-31T09:00:00Z routine app log entry\n").unwrap();
+    report(
+        specula(&db)
+            .args([
+                "--output",
+                "json",
+                "investigate",
+                "--source-id",
+                "user-claude-ai-web-c01532c0bfc2168c",
+            ])
+            .arg(&claude)
+            .output()
+            .unwrap(),
+    );
+    let overview = report(
+        specula(&db)
+            .args(["--output", "json", "graph"])
+            .output()
+            .unwrap(),
+    );
+    let nodes = overview["nodes"].as_array().unwrap();
+    let family = nodes
+        .iter()
+        .find(|node| node["kind"] == "message_group" && node["title"] == "Job not found")
+        .unwrap();
+    assert!(!nodes.iter().any(|node| node["kind"] == "observation_group"));
+    assert_eq!(family["details"]["count"], 3);
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|node| node["parent"] == family["id"] && node["kind"] == "event")
+            .count(),
+        3
+    );
+    let port_family = nodes
+        .iter()
+        .find(|node| node["kind"] == "message_group" && node["title"] == "No client port found")
+        .unwrap();
+    assert_eq!(port_family["details"]["count"], 2);
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|node| node["parent"] == port_family["id"] && node["kind"] == "event")
+            .count(),
+        2
+    );
+    let invalid_reply = nodes
+        .iter()
+        .find(|node| node["kind"] == "message_group" && node["title"] == "Invalid client reply")
+        .unwrap();
+    assert_eq!(invalid_reply["details"]["count"], 3);
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|node| node["parent"] == invalid_reply["id"] && node["kind"] == "event")
+            .count(),
+        3
+    );
+    let repeated_template = nodes
+        .iter()
+        .find(|node| {
+            node["kind"] == "message_group"
+                && node["details"]["heuristic"] == "same source and normalized message template"
+        })
+        .unwrap();
+    assert_eq!(repeated_template["details"]["count"], 2);
+    assert!(!nodes.iter().any(|node| node["kind"] == "observation_group"));
+    let launchd_source = nodes
+        .iter()
+        .find(|node| node["kind"] == "source" && node["title"] == "system-launchd")
+        .unwrap();
+    let recent = nodes
+        .iter()
+        .find(|node| node["kind"] == "records" && node["parent"] == launchd_source["id"])
+        .unwrap();
+    assert!(!nodes.iter().any(|node| {
+        node["parent"] == recent["id"]
+            && node["kind"] == "event"
+            && node["details"]["message"].as_str().is_some_and(|message| {
+                let message = message.to_ascii_lowercase();
+                message.contains("job not found")
+                    || message.contains("no client port found")
+                    || message.contains("invalid client reply")
+            })
+    }));
+    assert!(
+        nodes
+            .iter()
+            .filter(|node| {
+                node["kind"] == "event"
+                    && node["details"]["source"] == "system-launchd"
+                    && node["details"]["message"].as_str().is_some_and(|message| {
+                        let message = message.to_ascii_lowercase();
+                        message.contains("job not found")
+                            || message.contains("no client port found")
+                            || message.contains("invalid client reply")
+                    })
+            })
+            .all(
+                |node| nodes[node["parent"].as_u64().unwrap() as usize]["kind"] == "message_group"
+            )
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node["kind"] == "application" && node["title"] == "Claude AI Web")
+    );
+    let source_graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--source", "system-launchd"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        source_graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| node["kind"] == "event")
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn install_process_blocks_are_joined_and_redacted() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("install.log");
+    fs::write(&file,
+        "2026-12-31T09:00:00Z Mac Installer[67]: Connected processes {\n  demo-process\n  token=synthetic-secret\n  }\n2026-12-31T09:00:01Z Mac Installer[67]: Finished\n"
+    ).unwrap();
+    let result = report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(file)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result["import"]["accounting"]["accepted"], 2);
+    assert_eq!(result["import"]["accounting"]["rejected"], 0);
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--source", "install"])
+            .output()
+            .unwrap(),
+    );
+    let serialized = serde_json::to_string(&graph).unwrap();
+    assert!(serialized.contains("demo-process"));
+    assert!(!serialized.contains("synthetic-secret"));
+}
+
+#[test]
+fn install_blocks_preserve_readable_indentation() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("test.sqlite3");
+    let file = folder.path().join("install.log");
+    fs::write(&file, "2026-12-31T09:00:00Z Mac Installer[67]: Connected processes {\n\t\"example\" = {\n\t\t\"Process ID\" = 241;\n\t};\n\t}\n").unwrap();
+    report(
+        specula(&db)
+            .args(["--output", "json", "investigate"])
+            .arg(file)
+            .output()
+            .unwrap(),
+    );
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", "--source", "install"])
+            .output()
+            .unwrap(),
+    );
+    let message = graph["nodes"][1]["details"]["message"].as_str().unwrap();
+    assert!(message.contains("\n    \"example\""));
+    assert!(message.contains("\n        \"Process ID\""));
+    assert!(!message.contains('�'));
+}
+
+#[test]
+fn investigation_packet_preserves_evidence_and_scopes_process_identity() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("events.jsonl");
+    fs::write(&input, concat!(
+        "{\"timestamp\":\"2025-02-01T12:00:00Z\",\"message\":\"same host\",\"host\":\"host-a\",\"pid\":42,\"process_instance\":\"start-a\"}\n",
+        "{\"timestamp\":\"2025-02-01T12:00:01Z\",\"message\":\"failure\",\"severity\":\"error\",\"host\":\"host-a\",\"pid\":42,\"process_instance\":\"start-a\"}\n",
+        "{\"timestamp\":\"2025-02-01T12:00:02Z\",\"message\":\"other host\",\"host\":\"host-b\",\"pid\":42,\"process_instance\":\"start-a\"}\n"
+    )).unwrap();
+    let imported = import(&db, &input).output().unwrap();
+    assert!(imported.status.success(), "{:?}", imported.stderr);
+    let analysis = report(
+        specula(&db)
+            .args([
+                "--output",
+                "json",
+                "analyse",
+                "--baseline",
+                "none",
+                "--from",
+                "2025-02-01T12:00:00Z",
+                "--to",
+                "2025-02-01T13:00:00Z",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let analysis_id = analysis["analysis_id"].as_i64().unwrap().to_string();
+    let findings = report(
+        specula(&db)
+            .args(["--output", "json", "findings", "--analysis", &analysis_id])
+            .output()
+            .unwrap(),
+    );
+    let id = findings["findings"][0]["id"].as_str().unwrap();
+    let packet = report(specula(&db).args(["packet", id]).output().unwrap());
+    assert_eq!(packet["kind"], "investigation_packet");
+    assert_eq!(packet["schema_version"], 1);
+    assert_eq!(packet["investigation"]["finding"]["id"], id);
+    assert!(
+        !packet["investigation"]["evidence"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(packet["trust_notes"].as_array().unwrap().len() >= 3);
+    let neighbours = packet["investigation"]["context"]["nearby"][0]["neighbours"]
+        .as_array()
+        .unwrap();
+    let same = neighbours
+        .iter()
+        .find(|r| r["redacted_sample"] == "same host")
+        .unwrap();
+    let other = neighbours
+        .iter()
+        .find(|r| r["redacted_sample"] == "other host")
+        .unwrap();
+    assert_eq!(same["relationship"], "shared_process_instance");
+    assert_eq!(other["relationship"], "nearby_only");
+    let graph = report(
+        specula(&db)
+            .args(["--output", "json", "graph", id])
+            .output()
+            .unwrap(),
+    );
+    let other_node = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["details"]["message"] == "other host")
+        .unwrap();
+    assert_eq!(
+        other_node["relation"],
+        "nearby in export · causation unknown"
+    );
+    assert_eq!(packet["process"]["records"].as_array().unwrap().len(), 3);
+    let bad = specula(&db)
+        .args(["packet", id, "--evidence-offset", "1000001"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let missing = folder.path().join("missing.sqlite3");
+    let result = specula(&missing).args(["packet", id]).output().unwrap();
+    assert!(!result.status.success());
+    assert!(!missing.exists());
 }

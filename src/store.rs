@@ -1,4 +1,5 @@
 use crate::{Error, ImportOptions, Result};
+use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ impl Store {
     ) -> Result<Self> {
         let path = match path {
             Some(path) => std::path::absolute(path)?,
-            None => default_path()?,
+            None => std::path::absolute("specula.sqlite3")?,
         };
         if let Some(inputs) = inputs {
             reject_input_collisions(&path, inputs)?;
@@ -205,38 +206,6 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
-}
-
-fn default_path() -> Result<PathBuf> {
-    let home =
-        PathBuf::from(std::env::var_os("HOME").ok_or(Error::Invalid("set HOME or supply --db"))?);
-    #[cfg(target_os = "macos")]
-    let root = home.join("Library/Application Support");
-    #[cfg(not(target_os = "macos"))]
-    let root = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    fs::create_dir_all(&root)?;
-    let directory = root.join("specula");
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    let metadata = fs::symlink_metadata(&directory)?;
-    if !metadata.is_dir() || !private(&metadata) {
-        return Err(Error::Failed("default store directory must be private"));
-    }
-    #[cfg(target_os = "macos")]
-    macos_acl::reject_extended_acl(&directory)?;
-    Ok(directory.join("specula.sqlite3"))
 }
 
 #[cfg(unix)]
@@ -459,5 +428,187 @@ mod tests {
             store.import(options()).unwrap()["accounting"]["accepted"],
             800
         );
+    }
+}
+
+impl Store {
+    /// Bound a guided investigation to the events associated with an import.
+    pub fn import_window(&self, batch: i64) -> Result<Option<crate::Window>> {
+        let (first, last): (Option<i64>, Option<i64>) = self.connection.query_row(
+            "SELECT min(origin_ns), max(origin_ns) FROM events WHERE batch=?1",
+            [batch],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        match (first, last) {
+            (Some(first), Some(last)) => {
+                let end = last
+                    .checked_add(1)
+                    .ok_or(crate::Error::Invalid("timestamp outside supported range"))?;
+                let start = first.max(end.saturating_sub(31 * crate::HOUR * 24));
+                Ok(Some(crate::Window::new(start, end)?))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Store {
+    /// Return a small redacted preview from the selected import.
+    pub fn import_preview(&mut self, batch: i64) -> Result<Vec<serde_json::Value>> {
+        let transaction = self.connection.transaction()?;
+        let ids = {
+            let mut statement = transaction.prepare(
+                "SELECT id FROM events WHERE batch=?1 ORDER BY origin_ns DESC,id LIMIT 5",
+            )?;
+            statement
+                .query_map([batch], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        ids.iter()
+            .map(|id| crate::analysis::event_record(&transaction, id))
+            .collect()
+    }
+}
+
+impl Store {
+    /// Summarize common redacted templates within the imported batch.
+    pub fn import_patterns(&self, batch: i64) -> Result<Vec<serde_json::Value>> {
+        let mut statement = self.connection.prepare(
+            "SELECT count(*),min(sample) FROM events WHERE batch=?1
+             GROUP BY template ORDER BY count(*) DESC,template LIMIT 8",
+        )?;
+        let rows = statement.query_map([batch], |row| {
+            let sample = row.get::<_,String>(1)?;
+            Ok(serde_json::json!({"count":row.get::<_,i64>(0)?, "label":crate::textlog::summary_label(&sample), "sample":sample}))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+impl Store {
+    /// Count explicit log levels and retrieve a bounded set of attention samples.
+    pub fn import_attention(&self, batch: i64) -> Result<serde_json::Value> {
+        let mut counts = serde_json::Map::new();
+        let mut statement = self
+            .connection
+            .prepare("SELECT severity,count(*) FROM events WHERE batch=?1 GROUP BY severity")?;
+        let mut rows = statement.query([batch])?;
+        while let Some(row) = rows.next()? {
+            counts.insert(
+                row.get::<_, String>(0)?,
+                serde_json::json!(row.get::<_, i64>(1)?),
+            );
+        }
+        let unique: i64 = self.connection.query_row(
+            "SELECT count(DISTINCT template) FROM events WHERE batch=?1",
+            [batch],
+            |row| row.get(0),
+        )?;
+        let mut statement = self.connection.prepare(
+            "SELECT origin_ns,severity,sample FROM events WHERE batch=?1
+             AND severity IN ('warning','error','critical')
+             ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'error' THEN 1 ELSE 2 END,
+             origin_ns DESC,id LIMIT 5",
+        )?;
+        let samples = statement
+            .query_map([batch], |row| {
+                Ok(serde_json::json!({"timestamp_ns":row.get::<_,i64>(0)?,
+                "severity":row.get::<_,String>(1)?, "sample":row.get::<_,String>(2)?}))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(serde_json::json!({"levels":counts, "unique_patterns":unique, "samples":samples}))
+    }
+}
+
+impl Store {
+    /// Suggest an earlier operator-attested export for review. This does not
+    /// approve a baseline or assert that detector-specific history is sufficient.
+    pub fn baseline_candidate(
+        &self,
+        source: &str,
+        window: crate::Window,
+    ) -> Result<Option<serde_json::Value>> {
+        let candidate: Option<(i64, i64, i64)> = self
+            .connection
+            .query_row(
+                "SELECT b.coverage_from,b.coverage_to,count(DISTINCT o.event)
+             FROM batches b JOIN owned_observations o ON o.batch=b.id
+             JOIN events e ON e.id=o.event
+             WHERE b.source=?1 AND b.scope IS NOT NULL AND b.rejected=0
+               AND b.coverage_to<=?2 AND b.coverage_to-b.coverage_from<=?3
+               AND e.origin_ns>=b.coverage_from AND e.origin_ns<b.coverage_to
+             GROUP BY b.id HAVING count(DISTINCT o.event)>=10
+             ORDER BY b.coverage_to DESC LIMIT 1",
+                rusqlite::params![source, window.from_unix_ns, 31 * crate::HOUR * 24],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(candidate.map(|(from, to, count)| {
+            serde_json::json!({
+                "from":chrono::DateTime::from_timestamp_nanos(from).to_rfc3339(),
+                "to":chrono::DateTime::from_timestamp_nanos(to).to_rfc3339(),
+                "events":count
+            })
+        }))
+    }
+}
+
+impl Store {
+    /// Preview or remove investigation data while preserving the store schema and key.
+    pub fn clear_data(&mut self, confirmed: bool) -> Result<serde_json::Value> {
+        fn counts(connection: &rusqlite::Connection) -> Result<serde_json::Value> {
+            let mut counts = serde_json::Map::new();
+            for table in [
+                "sources",
+                "batches",
+                "events",
+                "analyses",
+                "findings",
+                "baselines",
+            ] {
+                let count: i64 =
+                    connection.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                counts.insert(table.to_owned(), serde_json::json!(count));
+            }
+            Ok(serde_json::Value::Object(counts))
+        }
+        let before_bytes = fs::metadata(&self.path)?.len();
+        if !confirmed {
+            // Estimate the compacted empty store using the same schema and key size.
+            let empty = rusqlite::Connection::open_in_memory()?;
+            empty.execute_batch(include_str!("schema.sql"))?;
+            empty.execute(
+                "INSERT INTO settings VALUES ('local_key', zeroblob(32))",
+                [],
+            )?;
+            let pages: u64 = empty.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            let page_size: u64 = empty.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            let estimated = before_bytes.saturating_sub(pages.saturating_mul(page_size));
+            return Ok(serde_json::json!({"schema_version":1,"status":"preview",
+                "counts":counts(&self.connection)?,"before_bytes":before_bytes,
+                "estimated_reclaim_bytes":estimated,
+                "note":"Estimate for the main SQLite file after compaction. Run clear --yes to permanently remove this data."}));
+        }
+        self.connection.execute_batch("PRAGMA secure_delete=ON")?;
+        let tx = self.write()?;
+        let counts = counts(&tx)?;
+        tx.execute_batch(
+            "DELETE FROM evidence; DELETE FROM findings; DELETE FROM analyses;
+             DELETE FROM baselines; DELETE FROM owned_observations; DELETE FROM overlap;
+             DELETE FROM rejections; DELETE FROM events; DELETE FROM batches; DELETE FROM sources;",
+        )?;
+        tx.commit()?;
+        // VACUUM needs free disk space. The deletion has already committed if it fails.
+        let compacted = self.connection.execute_batch("VACUUM").is_ok();
+        let after_bytes = fs::metadata(&self.path).ok().map(|m| m.len());
+        let reclaimed_bytes = after_bytes.map(|after| before_bytes.saturating_sub(after));
+        Ok(
+            serde_json::json!({"schema_version":1,"status":"cleared","counts":counts,
+            "before_bytes":before_bytes,"after_bytes":after_bytes,"reclaimed_bytes":reclaimed_bytes,
+            "compacted":compacted,"note":if compacted { "Store space reclaimed." }
+            else { "Data was cleared but compaction failed. Retry compaction when space is available." }}),
+        )
     }
 }

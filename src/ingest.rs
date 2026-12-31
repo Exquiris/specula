@@ -16,15 +16,17 @@ const MAX_FILE: usize = 64 * 1024 * 1024;
 const MAX_RECORD: usize = 256 * 1024;
 const MAX_RECORDS: usize = 250_000;
 const REJECTION_PAGE: usize = 30;
-pub(crate) const TEMPLATE_VERSION: u8 = 14;
+pub(crate) const TEMPLATE_VERSION: u8 = 15;
 const REDACTION_POLICY_CONFLICT: Error = Error::Invalid(
     "import conflicts with a previous redaction policy; use a fresh database to apply a different policy",
 );
 
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, serde::Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub enum Adapter {
     Macos,
     Json,
+    Syslog,
 }
 
 impl Adapter {
@@ -32,6 +34,7 @@ impl Adapter {
         match self {
             Self::Macos => "macos",
             Self::Json => "json",
+            Self::Syslog => "syslog",
         }
     }
 
@@ -51,7 +54,7 @@ impl Adapter {
     fn message_field(self) -> &'static str {
         match self {
             Self::Macos => "eventMessage",
-            Self::Json => "message",
+            Self::Json | Self::Syslog => "message",
         }
     }
 }
@@ -201,6 +204,25 @@ static CHURN: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("static template pattern")
 });
+
+/// Inspect a bounded local export to select an adapter for the guided workflow.
+pub fn detect_adapter(path: &Path) -> Result<Adapter> {
+    let bytes = bounded_file(path, MAX_FILE)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::Failed("input must be UTF-8"))?;
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if crate::textlog::looks_like_bracket_log(text.lines().next().unwrap_or("")) {
+        return Ok(Adapter::Syslog);
+    }
+    if text.starts_with('{') || text.starts_with('[') {
+        if text.contains("\"eventMessage\"") {
+            Ok(Adapter::Macos)
+        } else {
+            Ok(Adapter::Json)
+        }
+    } else {
+        Ok(Adapter::Syslog)
+    }
+}
 
 fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     // Reject named pipes/devices before open. O_NONBLOCK also protects against a
@@ -510,9 +532,23 @@ impl Normalizer<'_> {
             "[redacted]".into()
         } else {
             // Masking can expand a bounded record. Only truncate the stored sample.
-            safe_text(message)
+            if matches!(self.adapter, Adapter::Syslog) {
+                // Redact the entire block before rendering line breaks safely.
+                redact_secrets(message)
+                    .split('\n')
+                    .map(|line| safe_text(&line.replace('\t', "    ")))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                safe_text(message)
+            }
         };
-        let normalized = CHURN.replace_all(&redacted_message, "<dynamic>");
+        let template_message = if matches!(self.adapter, Adapter::Syslog) {
+            crate::textlog::summary_template(&redacted_message)
+        } else {
+            redacted_message.clone()
+        };
+        let normalized = CHURN.replace_all(&template_message, "<dynamic>");
         let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
         // Keep the fingerprint stable when a redaction revision leaves the normalized text unchanged.
         let template = digest(&[b"specula-template-v2", normalized.as_bytes()]);
@@ -543,7 +579,7 @@ impl Normalizer<'_> {
         let process = resource_field("process");
         let process_image_path = match self.adapter {
             Adapter::Macos => resource_field("processImagePath"),
-            Adapter::Json => None,
+            Adapter::Json | Adapter::Syslog => None,
         };
         let subsystem = resource_field("subsystem");
         let category = resource_field("category");
@@ -598,7 +634,7 @@ impl Normalizer<'_> {
         let supplied_severity = resource_field("severity").and_then(severity_level);
         let native_severity = match self.adapter {
             Adapter::Macos => resource_field("messageType").and_then(severity_level),
-            Adapter::Json => None,
+            Adapter::Json | Adapter::Syslog => None,
         };
         let severity_conflict = matches!((native_severity, supplied_severity),
             (Some(native), Some(supplied)) if native != supplied);
@@ -638,7 +674,7 @@ impl Normalizer<'_> {
         let mut validated_pid = None;
         let mut pid = None;
         let pid_fields: &[&str] = match self.adapter {
-            Adapter::Json => &["pid"],
+            Adapter::Json | Adapter::Syslog => &["pid"],
             Adapter::Macos => &["pid", "processID"],
         };
         for &key in pid_fields {
@@ -688,7 +724,21 @@ impl Normalizer<'_> {
             }),
             trace: correlation("trace_id"),
             severity,
-            sample: redacted_message.chars().take(512).collect(),
+            sample: {
+                let mut chars = redacted_message.chars();
+                let limit = if matches!(self.adapter, Adapter::Syslog)
+                    && message.contains("Connected processes {")
+                {
+                    8192
+                } else {
+                    512
+                };
+                let mut sample: String = chars.by_ref().take(limit).collect();
+                if chars.next().is_some() {
+                    sample.push_str("… [sample truncated]");
+                }
+                sample
+            },
         })
     }
 }
@@ -774,17 +824,28 @@ impl Store {
         let input =
             std::str::from_utf8(&input).map_err(|_| Error::Failed("input must be UTF-8"))?;
         let framed_input = input.strip_prefix('\u{feff}').unwrap_or(input);
+        let text_year = if matches!(options.adapter, Adapter::Syslog) {
+            Some(crate::textlog::file_year(
+                std::fs::metadata(options.path)?.modified()?,
+            ))
+        } else {
+            None
+        };
         let starts_with_array = framed_input
             .trim_start_matches(json_whitespace)
             .starts_with('[');
-        let array = match options.input_format {
-            InputFormat::Auto => starts_with_array,
-            InputFormat::Ndjson => false,
-            InputFormat::JsonArray => {
-                if !starts_with_array {
-                    return Err(Error::Failed("expected a JSON array"));
+        let array = if text_year.is_some() {
+            false
+        } else {
+            match options.input_format {
+                InputFormat::Auto => starts_with_array,
+                InputFormat::Ndjson => false,
+                InputFormat::JsonArray => {
+                    if !starts_with_array {
+                        return Err(Error::Failed("expected a JSON array"));
+                    }
+                    true
                 }
-                true
             }
         };
         let default_fingerprint = digest(&[b"export-v1", input.as_bytes()]);
@@ -804,6 +865,13 @@ impl Store {
                 manifest.as_ref().map(|manifest| &manifest.scope),
             )
         }))?;
+        let context = match text_year {
+            Some(year) if framed_input.contains("Connected processes {") => {
+                format!("{context}:syslog-utc-year-{year}:process-block-v2")
+            }
+            Some(year) => format!("{context}:syslog-utc-year-{year}"),
+            None => context,
+        };
         let key = self.local_key.clone();
         let normalizer = Normalizer {
             adapter: options.adapter,
@@ -848,6 +916,16 @@ impl Store {
             )
             .optional()?
         {
+            let old: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE batch=?1 AND
+                 (json_extract(facts,'$.template_version') IS NULL OR json_extract(facts,'$.template_version')<>?2))",
+                params![batch, TEMPLATE_VERSION], |row| row.get(0),
+            )?;
+            if old {
+                return Err(Error::Invalid(
+                    "import uses an older template version; reimport into a fresh database",
+                ));
+            }
             let report = import_report(&transaction, batch, true)?;
             transaction.commit()?;
             return Ok(report);
@@ -870,8 +948,17 @@ impl Store {
         let batch = transaction.last_insert_rowid();
         let mut state = ImportState::default();
         let mut unlocated_rejection = false;
-        visit_records(framed_input, array, |position, raw| {
-            let (outcome, origin) = match normalizer.normalize(raw, position) {
+        let mut process_record = |position, raw: &[u8]| {
+            let converted = text_year
+                .and_then(|year| crate::textlog::parse(raw, year))
+                .map(|value| serde_json::to_vec(&value))
+                .transpose()?;
+            let normalized = if text_year.is_some() && converted.is_none() {
+                Err(Rejection::from("unrecognized_syslog_timestamp_or_line"))
+            } else {
+                normalizer.normalize(converted.as_deref().unwrap_or(raw), position)
+            };
+            let (outcome, origin) = match normalized {
                 Ok(event) if coverage.is_some_and(|window| !window.contains(event.origin)) => (
                     Some("timestamp_outside_declared_coverage"),
                     Some(event.origin),
@@ -901,7 +988,12 @@ impl Store {
                     .execute(params![batch, position, reason, conflicting_origin])?;
             }
             Ok(())
-        })?;
+        };
+        if text_year.is_some() {
+            visit_syslog_records(framed_input, &mut process_record)?;
+        } else {
+            visit_records(framed_input, array, &mut process_record)?;
+        }
         let accounting = state.accounting;
         transaction.execute(
             "UPDATE batches SET accepted=?2,duplicates=?3,rejected=?4,uncertain_overlaps=?5,unlocated_rejection=?6 WHERE id=?1",
@@ -1062,6 +1154,53 @@ fn import_report(transaction: &Transaction<'_>, batch: i64, replay: bool) -> Res
         "coverage_declaration": if declared { "operator_attested" } else { "unknown" },
         "accounting": accounting,
     }))
+}
+
+// macOS install.log can emit an indented process list after this header.
+// Only join complete, bounded blocks. Unrecognized lines retain their positions
+// and normal rejection behaviour.
+fn visit_syslog_records(
+    input: &str,
+    mut visit: impl FnMut(usize, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let lines: Vec<&str> = input.lines().collect();
+    let mut index = 0;
+    let mut records = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        let position = index + 1;
+        index += 1;
+        if line.trim_matches(json_whitespace).is_empty() {
+            continue;
+        }
+        records += 1;
+        if records > MAX_RECORDS {
+            return Err(Error::Failed("input exceeds record count limit"));
+        }
+        if line.trim_end().ends_with("Connected processes {") {
+            let mut end = index;
+            let mut size = line.len();
+            while end < lines.len() {
+                let next = lines[end];
+                size = size.saturating_add(next.len() + 1);
+                if size > MAX_RECORD || !next.starts_with(char::is_whitespace) {
+                    break;
+                }
+                end += 1;
+                if next.trim() == "}" {
+                    let block = lines[position - 1..end].join("\n");
+                    visit(position, block.as_bytes())?;
+                    index = end;
+                    break;
+                }
+            }
+            if index == end && end > position && lines[end - 1].trim() == "}" {
+                continue;
+            }
+        }
+        visit(position, line.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn json_whitespace(character: char) -> bool {

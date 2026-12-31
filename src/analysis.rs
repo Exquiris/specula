@@ -247,11 +247,13 @@ impl SnapshotData {
         transaction: &Transaction<'_>,
         snapshot: &Snapshot,
         historical: Option<&Self>,
+        source_filter: Option<&str>,
     ) -> Result<Self> {
         let bounds = params![
             snapshot.window.from_unix_ns,
             snapshot.window.to_unix_ns,
-            snapshot.cutoff_import
+            snapshot.cutoff_import,
+            source_filter
         ];
         let mut events = Vec::new();
         let mut coverage = BTreeMap::<String, SourceCoverage>::new();
@@ -275,14 +277,15 @@ impl SnapshotData {
               json_extract(e.facts,'$.pid'), COALESCE(json_extract(e.facts,'$.severity_conflict'),0)
              FROM events e JOIN batches b ON b.id=e.batch
              JOIN sources s ON s.id=e.source
-             WHERE e.origin_ns>=?1 AND e.origin_ns<?2 AND e.batch<=?3
+             WHERE e.origin_ns>=?1 AND e.origin_ns<?2 AND e.batch<=?3 AND (?5 IS NULL OR e.source=?5)
              ORDER BY e.origin_ns,e.id"
         )?;
         let mut rows = statement.query(params![
             snapshot.window.from_unix_ns,
             snapshot.window.to_unix_ns,
             snapshot.cutoff_import,
-            TEMPLATE_VERSION
+            TEMPLATE_VERSION,
+            source_filter
         ])?;
         while let Some(row) = rows.next()? {
             if events.len() == MAX_EVENTS_PER_WINDOW {
@@ -317,14 +320,15 @@ impl SnapshotData {
                 EXISTS(SELECT 1 FROM owned_observations o JOIN events e ON e.id=o.event
                     WHERE o.batch=batches.id AND e.explicit_id=0), redaction_policy
              FROM batches
-             WHERE id<=?3 AND coverage_from<?2 AND coverage_to>?1
+             WHERE id<=?3 AND coverage_from<?2 AND coverage_to>?1 AND (?5 IS NULL OR source=?5)
              ORDER BY coverage_from,id LIMIT ?4",
         )?;
         let mut rows = statement.query(params![
             snapshot.window.from_unix_ns,
             snapshot.window.to_unix_ns,
             snapshot.cutoff_import,
-            MAX_BATCHES + 1
+            MAX_BATCHES + 1,
+            source_filter
         ])?;
         let mut count = 0;
         while let Some(row) = rows.next()? {
@@ -350,7 +354,7 @@ impl SnapshotData {
 
         let mut statement = transaction.prepare(
             "SELECT b.source, o.origin_ns FROM overlap o JOIN batches b ON b.id=o.batch
-             WHERE o.origin_ns>=?1 AND o.origin_ns<?2 AND b.id<=?3",
+             WHERE o.origin_ns>=?1 AND o.origin_ns<?2 AND b.id<=?3 AND (?4 IS NULL OR b.source=?4)",
         )?;
         let mut rows = statement.query(bounds)?;
         while let Some(row) = rows.next()? {
@@ -363,7 +367,7 @@ impl SnapshotData {
         }
         let mut statement = transaction.prepare(
             "SELECT b.source, r.conflicting_origin_ns FROM rejections r JOIN batches b ON b.id=r.batch
-             WHERE r.conflicting_origin_ns>=?1 AND r.conflicting_origin_ns<?2 AND b.id<=?3",
+             WHERE r.conflicting_origin_ns>=?1 AND r.conflicting_origin_ns<?2 AND b.id<=?3 AND (?4 IS NULL OR b.source=?4)",
         )?;
         let mut rows = statement.query(bounds)?;
         while let Some(row) = rows.next()? {
@@ -1373,7 +1377,7 @@ impl Store {
             window,
             cutoff_import,
         };
-        let data = SnapshotData::load(&transaction, &snapshot, None)?;
+        let data = SnapshotData::load(&transaction, &snapshot, None, None)?;
         transaction.execute(
             "INSERT INTO baselines(start_ns,end_ns,cutoff) VALUES (?1,?2,?3)",
             params![window.from_unix_ns, window.to_unix_ns, cutoff_import],
@@ -1393,6 +1397,19 @@ impl Store {
     }
 
     pub fn analyse(&mut self, baseline_id: Option<i64>, window: Window) -> Result<Value> {
+        self.analyse_scoped(baseline_id, window, None)
+    }
+
+    /// Restrict both current and historical observations to one source when supplied.
+    pub fn analyse_scoped(
+        &mut self,
+        baseline_id: Option<i64>,
+        window: Window,
+        source: Option<&str>,
+    ) -> Result<Value> {
+        if source.is_some_and(|value| !crate::identifier(value)) {
+            return Err(Error::Invalid("invalid source ID"));
+        }
         let transaction = self.write()?;
         let baseline = baseline_id
             .map(|id| -> Result<Snapshot> {
@@ -1426,9 +1443,9 @@ impl Store {
         };
         let mut historical = baseline
             .as_ref()
-            .map(|snapshot| SnapshotData::load(&transaction, snapshot, None))
+            .map(|snapshot| SnapshotData::load(&transaction, snapshot, None, source))
             .transpose()?;
-        let mut current = SnapshotData::load(&transaction, &snapshot, historical.as_ref())?;
+        let mut current = SnapshotData::load(&transaction, &snapshot, historical.as_ref(), source)?;
         isolate_conflicting_processes(
             historical
                 .as_mut()
@@ -1474,6 +1491,7 @@ impl Store {
         let report = json!({
             "schema_version": 1, "detector_version": 8, "snapshot": snapshot,
             "baseline_id": baseline_id, "baseline_snapshot": baseline, "baseline_state": status,
+            "source_filter": source,
             "analysis_event_count": current.events.len(), "historical_event_count": historical.as_ref().map(|data| data.events.len()),
             "findings_count": groups.len(), "source_coverage": source_coverage, "detector_abstentions": abstentions,
             "analysis_data_state": if current.events.is_empty() { "no_events" } else { "observations_available" },
@@ -1524,6 +1542,7 @@ impl Store {
                     break;
                 }
                 let mut report = serde_json::from_str::<Value>(&row.get::<_, String>(0)?)?;
+                report["assessment_class"] = json!(crate::assessment_class(&report));
                 report["feedback"] = json!(row.get::<_, Option<String>>(1)?);
                 report["representative_evidence"] =
                     Value::Array(gather_samples(&transaction, &report)?);
@@ -1551,6 +1570,7 @@ impl Store {
             .ok_or(Error::Invalid("unknown finding ID"))?;
         let metadata = analysis_report(&transaction, analysis)?;
         let mut finding: Value = serde_json::from_str(&finding)?;
+        finding["assessment_class"] = json!(crate::assessment_class(&finding));
         finding["feedback"] = json!(feedback);
         let samples = gather_samples(&transaction, &finding)?;
         let mut import_ids = BTreeSet::new();
@@ -1592,9 +1612,10 @@ impl Store {
             }
             (references, next_offset)
         };
+        let context = crate::context::context(&transaction, id)?;
         transaction.commit()?;
         Ok(
-            json!({"schema_version":1,"analysis":metadata,"finding":finding,"representative_evidence":samples,
+            json!({"schema_version":1,"analysis":metadata,"finding":finding,"context":context,"representative_evidence":samples,
             "coverage_declarations":declarations,"evidence":references,"next_evidence_offset":next_offset}),
         )
     }
@@ -1652,7 +1673,7 @@ fn gather_samples(transaction: &Transaction<'_>, report: &Value) -> Result<Vec<V
         .collect()
 }
 
-fn event_record(transaction: &Transaction<'_>, id: &str) -> Result<Value> {
+pub(crate) fn event_record(transaction: &Transaction<'_>, id: &str) -> Result<Value> {
     let record = transaction.prepare_cached(
         "SELECT e.source,s.adapter,e.batch,e.position,e.origin_ns,e.observed_ns,b.imported_ns,
             e.resource,e.template,e.parameters,e.facts,e.trace,e.severity,e.sample

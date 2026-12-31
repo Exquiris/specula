@@ -465,8 +465,8 @@ def run_development(binary, root):
             assert (comparison["observed_count"], comparison["baseline_median"]) == (36, 1)
         if number == 3:
             example, = findings[0]["representative_evidence"]
-            assert example["redacted_sample"] == prefix[:512]
-            assert example["facts"]["template_version"] == 14
+            assert example["redacted_sample"] == prefix[:512] + "… [sample truncated]"
+            assert example["facts"]["template_version"] == 15
 
             outcomes = ["request=success"] * 20 + ["request=failed"] * 4
             changed = request_comparison(fixture, "outcomes", outcomes, 2)
@@ -489,7 +489,7 @@ def run_development(binary, root):
                                   "ORDER BY position").fetchall()
             assert len(rows) == 3
             assert rows[0][0] == rows[1][0] != rows[2][0]
-            assert {sample for _, sample in rows} == {("[redacted] " * 47)[:512]}
+            assert {sample for _, sample in rows} == {("[redacted] " * 47)[:512] + "… [sample truncated]"}
         if number == 4:
             finding = findings[0]
             observation = finding["observations"][0]

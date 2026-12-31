@@ -2,5 +2,10 @@
 target/
 *.db
 *.db-*
+*.sqlite3*
+/finding.html
+/investigation.html
+/overview.svg
+/timeline.svg
 
 /target/

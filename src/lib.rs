@@ -1,9 +1,18 @@
+mod activity;
 mod analysis;
+mod context;
+mod graph;
 mod ingest;
+mod packet;
+mod process_view;
 mod store;
+mod textlog;
 
 pub use analysis::{check_finding_id, check_offset, positive_id};
-pub use ingest::{Adapter, ImportOptions, InputFormat, PreparedImport, check_import_report};
+pub use context::assessment_class;
+pub use ingest::{
+    Adapter, ImportOptions, InputFormat, PreparedImport, check_import_report, detect_adapter,
+};
 pub use store::Store;
 
 use chrono::DateTime;
