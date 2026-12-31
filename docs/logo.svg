@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" role="img" aria-labelledby="logo-title logo-desc">
+  <title id="logo-title">Specula logo</title>
+  <desc id="logo-desc">An amber optical aperture encircling a graph of three evidence nodes connected to a central point.</desc>
+  <g fill="#F6B94F">
+    <path d="M482 200 A443 443 0 0 1 846 239 L872 423 Q701 298 482 200 Z"/>
+    <path d="M878 260 A443 443 0 0 1 1059 581 L914 722 Q924 516 878 260 Z"/>
+    <path d="M1060 626 A443 443 0 0 1 791 1006 L632 922 Q858 832 1060 626 Z"/>
+    <path d="M782 1025 A443 443 0 0 1 373 970 L362 781 Q551 937 782 1025 Z"/>
+    <path d="M340 943 A443 443 0 0 1 191 614 L359 483 Q320 706 340 943 Z"/>
+    <path d="M193 571 A443 443 0 0 1 440 219 L631 298 Q391 405 193 571 Z"/>
+    <g fill="none" stroke="#F6B94F" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M439 642 L607 598 L722 430 M607 598 L704 763"/>
+    </g>
+    <circle cx="439" cy="642" r="42"/>
+    <circle cx="722" cy="430" r="42"/>
+    <circle cx="704" cy="763" r="42"/>
+    <circle cx="607" cy="598" r="26"/>
+  </g>
+</svg>

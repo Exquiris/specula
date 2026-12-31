@@ -782,7 +782,10 @@ pub fn render(kind: &str, report: &Value, color: bool) -> String {
                 .replace('>', r"\u003e")
                 .replace('\u{2028}', r"\u2028")
                 .replace('\u{2029}', r"\u2029");
-            return include_str!("graph.html").replace("__SPECULA_GRAPH_DATA__", &data);
+            let logo = include_str!("../docs/logo.svg");
+            return include_str!("graph.html")
+                .replace("__SPECULA_GRAPH_DATA__", &data)
+                .replace("__SPECULA_LOGO__", logo);
         }
         "diagram" => {
             let format = label(&report["diagram_format"], "mermaid");
