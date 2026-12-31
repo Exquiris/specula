@@ -169,10 +169,10 @@ pub fn parse(raw: &[u8], year: i32) -> Option<Value> {
         value["severity"] = json!(&level[1]);
     } else if let Some(level) = BRACKET_LEVEL.captures(body) {
         value["severity"] = json!(&level[1]);
-    } else if let Some(label) = bracket_label {
-        if BRACKET_LEVEL.is_match(&format!("[{label}]")) {
-            value["severity"] = json!(label);
-        }
+    } else if let Some(label) = bracket_label
+        && BRACKET_LEVEL.is_match(&format!("[{label}]"))
+    {
+        value["severity"] = json!(label);
     }
     if let Some(c) = PROCESS.captures(body) {
         value["host"] = json!(&c[1]);
@@ -182,10 +182,10 @@ pub fn parse(raw: &[u8], year: i32) -> Option<Value> {
         }
         value["message"] = json!(&c[4]);
     }
-    if !continuation.is_empty() {
-        if let Some(message) = value["message"].as_str() {
-            value["message"] = json!(format!("{message}\n{continuation}"));
-        }
+    if !continuation.is_empty()
+        && let Some(message) = value["message"].as_str()
+    {
+        value["message"] = json!(format!("{message}\n{continuation}"));
     }
     Some(value)
 }

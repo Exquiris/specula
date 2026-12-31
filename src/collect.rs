@@ -28,11 +28,9 @@ fn supported_name(path: &Path, rotated: bool) -> bool {
     {
         return true;
     }
-    if rotated {
-        if let Some((base, suffix)) = name.rsplit_once('.') {
-            return base.ends_with(".log")
-                && (suffix == "old" || suffix.chars().all(|c| c.is_ascii_digit()));
-        }
+    if rotated && let Some((base, suffix)) = name.rsplit_once('.') {
+        return base.ends_with(".log")
+            && (suffix == "old" || suffix.chars().all(|c| c.is_ascii_digit()));
     }
     false
 }

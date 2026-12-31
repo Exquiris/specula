@@ -24,6 +24,20 @@ Text support covers ISO timestamps, BSD syslog and weekday/month timestamps.
 Missing zones are interpreted as UTC. Yearless dates use the file modification
 year in UTC, which may be wrong for older or cross-year logs. Check the
 reported window before interpreting results. Unrecognized lines are rejected.
+Pattern-based masking does not catch every sensitive value. Use repeated
+`--redact-field` options with `investigate` or `collect`, or pre-redact the
+export, when fields need stronger suppression. For example:
+
+```sh
+specula investigate --redact-field message --redact-field attributes logs.ndjson
+specula investigate --adapter macos --redact-field eventMessage --redact-field processImagePath export.json
+specula collect --path ~/my-app/logs --redact-field message
+```
+
+Use `--coverage FILE` with `investigate` only when you can attest the complete
+source scope and interval in that manifest. `collect` does not accept coverage
+because each discovered file may have different scope and interval; import
+those files individually when you need coverage-backed absence comparisons.
 
 Use `--output json` for machine-readable reports and `--color never` to
 disable terminal colours. Pass `--baseline ID` to compare against an existing
@@ -230,6 +244,8 @@ The collector does not escalate privileges or export macOS unified logs.
 Other platforms support explicit `--path` locations.
 The same import limits, redaction and replay rules apply. Collection may include
 sensitive local information, so keep the database and exported HTML private.
+Pass repeated `--redact-field` options to suppress supported input fields for
+every imported candidate.
 
 Browse a stored source using its reported source name, for example
 `specula --db ./specula.sqlite3 graph --source desktop-wifi > wifi.html`.

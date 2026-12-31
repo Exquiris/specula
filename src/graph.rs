@@ -846,24 +846,6 @@ fn user_log_name_hint(source: &str) -> Option<String> {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::user_log_name_hint;
-
-    #[test]
-    fn generated_user_source_hints_strip_uuid_like_filename_suffixes() {
-        assert_eq!(
-            user_log_name_hint("user-codex-desktop-7126f393-8233-4a5c-8149-2ba9-703cf562b3b0a543"),
-            Some("Codex Desktop".into())
-        );
-        assert_eq!(
-            user_log_name_hint("user-claude-ai-web-c01532c0bfc2168c"),
-            Some("Claude AI Web".into())
-        );
-        assert_eq!(user_log_name_hint("user-custom-log"), None);
-    }
-}
-
 impl Graph {
     fn application_branches(
         &mut self,
@@ -930,10 +912,10 @@ impl Graph {
                     })
                     .unwrap_or_default()
             };
-            if matches.is_empty() {
-                if let Some(key) = source_hints.get(&source) {
-                    matches.insert(key.clone());
-                }
+            if matches.is_empty()
+                && let Some(key) = source_hints.get(&source)
+            {
+                matches.insert(key.clone());
             }
             if matches.len() != 1 {
                 continue;
@@ -1054,5 +1036,23 @@ fn questions_for(stage: Option<&str>) -> Vec<&'static str> {
         ],
         Some("closure") => vec!["What caused the connection to close?"],
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::user_log_name_hint;
+
+    #[test]
+    fn generated_user_source_hints_strip_uuid_like_filename_suffixes() {
+        assert_eq!(
+            user_log_name_hint("user-codex-desktop-7126f393-8233-4a5c-8149-2ba9-703cf562b3b0a543"),
+            Some("Codex Desktop".into())
+        );
+        assert_eq!(
+            user_log_name_hint("user-claude-ai-web-c01532c0bfc2168c"),
+            Some("Claude AI Web".into())
+        );
+        assert_eq!(user_log_name_hint("user-custom-log"), None);
     }
 }

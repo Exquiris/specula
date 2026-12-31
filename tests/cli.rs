@@ -696,6 +696,55 @@ fn investigate_text_log_reports_patterns_and_analysis() {
 }
 
 #[test]
+fn investigate_applies_explicit_redactions_and_coverage() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("store.sqlite3");
+    let input = folder.path().join("export.ndjson");
+    let coverage = folder.path().join("coverage.json");
+    fs::write(
+        &input,
+        "{\"timestamp\":\"2025-02-01T12:05:00Z\",\"message\":\"SYNTHETIC_MESSAGE_MARKER\",\"attributes\":{\"destination\":\"SYNTHETIC_ATTRIBUTE_MARKER\"}}\n",
+    )
+    .unwrap();
+    fs::write(
+        &coverage,
+        r#"{"from":"2025-02-01T12:00:00Z","to":"2025-02-01T13:00:00Z","scope":"synthetic-source","complete":true}"#,
+    )
+    .unwrap();
+
+    let result = report(
+        specula(&db)
+            .args([
+                "--output",
+                "json",
+                "investigate",
+                "--adapter",
+                "json",
+                "--coverage",
+            ])
+            .arg(&coverage)
+            .args(["--redact-field", "message", "--redact-field", "attributes"])
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+
+    assert_eq!(result["import"]["accounting"]["accepted"], 1);
+    assert_eq!(
+        result["import"]["coverage_declaration"],
+        "operator_attested"
+    );
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let (sample, parameters): (String, String) = connection
+        .query_row("SELECT sample,parameters FROM events", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(sample, "[redacted]");
+    assert!(!parameters.contains("SYNTHETIC_ATTRIBUTE_MARKER"));
+}
+
+#[test]
 fn investigate_unrecognized_text_skips_analysis() {
     let folder = tempfile::tempdir().unwrap();
     let db = folder.path().join("store.sqlite3");
@@ -831,11 +880,10 @@ fn explain_shows_evidence_timeline_and_nearby_records() {
     );
     assert_eq!(explained["context"]["matching_pattern"]["count"], 2);
     assert!(
-        explained["context"]["nearby"][0]["neighbours"]
+        !explained["context"]["nearby"][0]["neighbours"]
             .as_array()
             .unwrap()
-            .len()
-            >= 1
+            .is_empty()
     );
     assert_eq!(
         explained["context"]["nearby"][0]["attribution_hint"]["service_mentioned"],

@@ -108,10 +108,10 @@ impl Store {
             );
         }
         for record in &mut records {
-            if let Some(group) = record["identity_group"].as_u64().map(|g| g as usize) {
-                if group_pids.get(&group).is_some_and(|pids| pids.len() > 1) {
-                    record["identity_status"] = json!("conflicting_pids_for_supplied_identity");
-                }
+            if let Some(group) = record["identity_group"].as_u64().map(|g| g as usize)
+                && group_pids.get(&group).is_some_and(|pids| pids.len() > 1)
+            {
+                record["identity_status"] = json!("conflicting_pids_for_supplied_identity");
             }
         }
         Ok(

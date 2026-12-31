@@ -53,6 +53,12 @@ enum Command {
         /// Override the source name derived from the filename
         #[arg(long)]
         source_id: Option<String>,
+        /// Attest the exact source scope and interval covered by this export
+        #[arg(long)]
+        coverage: Option<PathBuf>,
+        /// Suppress a supported input field before templating and persistence
+        #[arg(long = "redact-field")]
+        redact_fields: Vec<String>,
         /// Include every source in the selected time window
         #[arg(long)]
         all_sources: bool,
@@ -79,6 +85,9 @@ enum Command {
         /// Also discover uncompressed numbered or .old log rotations
         #[arg(long)]
         include_rotated: bool,
+        /// Suppress supported input fields before templating and persistence
+        #[arg(long = "redact-field")]
+        redact_fields: Vec<String>,
         /// Add a log file or directory to the discovery roots (repeatable)
         #[arg(long = "path")]
         paths: Vec<PathBuf>,
@@ -247,11 +256,7 @@ fn store_observations(store: &Store, analysis: i64) -> Result<Value> {
 
 fn collection_progress(completed: usize, total: usize, source: &str) {
     let width = 16;
-    let filled = if total == 0 {
-        width
-    } else {
-        completed * width / total
-    };
+    let filled = (completed * width).checked_div(total).unwrap_or(width);
     let source: String = source
         .chars()
         .take(28)
@@ -294,6 +299,7 @@ fn run(cli: Cli) -> Result<Value> {
         Command::Collect {
             list,
             include_rotated,
+            redact_fields,
             paths,
         } => {
             let (candidates, limited) = collect::discover(&paths, include_rotated);
@@ -324,6 +330,8 @@ fn run(cli: Cli) -> Result<Value> {
                         file: path.clone(),
                         adapter: None,
                         source_id: Some(source.clone()),
+                        coverage: None,
+                        redact_fields: redact_fields.clone(),
                         all_sources: false,
                         baseline: None,
                         from: None,
@@ -353,6 +361,8 @@ fn run(cli: Cli) -> Result<Value> {
             file,
             adapter,
             source_id,
+            coverage,
+            redact_fields,
             all_sources,
             baseline,
             from,
@@ -388,14 +398,13 @@ fn run(cli: Cli) -> Result<Value> {
                 (Some(from), Some(to)) => Some(Window::parse(from, to)?),
                 _ => None,
             };
-            let redactions = Vec::new();
             let imported = ImportOptions {
                 adapter,
                 source: &source,
                 path: &file,
                 input_format: InputFormat::Auto,
-                coverage: None,
-                redact_fields: &redactions,
+                coverage: coverage.as_deref(),
+                redact_fields: &redact_fields,
             }
             .prepare()?
             .execute(cli.db.as_deref())?;
@@ -404,7 +413,7 @@ fn run(cli: Cli) -> Result<Value> {
                 .ok_or(Error::Failed("missing import ID"))?;
             let mut store = open()?;
             let imported_window = store.import_window(batch)?;
-            let window = imported_window.and_then(|window| Some(override_window.unwrap_or(window)));
+            let window = imported_window.map(|window| override_window.unwrap_or(window));
             let candidate = if baseline.is_none() && !all_sources {
                 window
                     .map(|w| store.baseline_candidate(&source, w))

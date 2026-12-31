@@ -35,3 +35,27 @@ The goal is a small, relevant investigation queue, not maximal anomaly count. Va
 Do not tune thresholds on the holdout suite; retain failing cases and report them. Use separate development fixtures for calibration, then evaluate on an untouched holdout. Independent review should check that synthetic tests validate intended behavior rather than implementation-specific happy paths.
 
 A later real-world pilot, using owner-approved logs, should measure investigation usefulness and false-positive burden with human feedback; it must not be treated as a live monitoring or enforcement qualification.
+
+## Real-data pilot procedure
+
+The pilot is a human review of exported data, not a runtime integration. Keep
+the raw exports and review sheets in an owner-controlled private location and
+do not add them to this repository. Before import, choose and record a stable
+source ID, the export scope, the redaction policy and the reviewed time
+windows. Use `--redact-field` or a pre-redacted export when the documented
+pattern masking is insufficient. Declare coverage only when the export owner
+can attest the exact source selection and interval.
+
+Use at least two distinct source/time-window slices when available. Freeze the
+baseline, analysis windows and detector version before reviewing results. Have
+reviewers label each ranked item `useful`, `routine` or `insufficient`, and
+record the review coverage, abstentions, rejected records, resolved evidence
+links and the reason for each insufficient label. Preserve a chronological
+later slice from threshold tuning as the pilot holdout. Report per-slice
+results as well as pooled counts so one source cannot hide a poor result on
+another. The Evaluation Lab's usefulness fraction is a human-review measure;
+it is not incident ground truth. Do not turn the pilot into a detection or
+containment claim.
+
+Pilot results remain unestablished until an owner-approved data set is
+reviewed. Synthetic holdout success is not a substitute for this step.

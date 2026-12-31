@@ -371,66 +371,6 @@ fn validate_store_files(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Store;
-    use crate::{Adapter, Error, ImportOptions, InputFormat};
-    use std::io::Write;
-
-    #[test]
-    fn full_database_rolls_back_and_can_retry() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("local.db");
-        let export = directory.path().join("synthetic.ndjson");
-        let mut output = std::io::BufWriter::new(std::fs::File::create(&export).unwrap());
-        for id in 0..800 {
-            writeln!(output, "{{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":\"{}\",\"event_id\":\"event-{id}\"}}", "x".repeat(480)).unwrap();
-        }
-        output.flush().unwrap();
-        let mut store = Store::open(Some(&path)).unwrap();
-        let initial: u32 = store
-            .connection
-            .query_row("PRAGMA page_count", [], |row| row.get(0))
-            .unwrap();
-        let cap: u32 = store
-            .connection
-            .query_row("PRAGMA max_page_count", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(cap, 61_440);
-        store
-            .connection
-            .pragma_update(None, "max_page_count", initial + 6)
-            .unwrap();
-        let options = || ImportOptions {
-            input_format: InputFormat::Auto,
-            adapter: Adapter::Json,
-            source: "sample",
-            path: &export,
-            coverage: None,
-            redact_fields: &[],
-        };
-        assert!(matches!(
-            store.import(options()),
-            Err(Error::Failed("storage capacity reached"))
-        ));
-        for table in ["batches", "sources", "events", "owned_observations"] {
-            let count: i64 = store
-                .connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(count, 0);
-        }
-        drop(store);
-        let mut store = Store::open(Some(&path)).unwrap();
-        assert_eq!(
-            store.import(options()).unwrap()["accounting"]["accepted"],
-            800
-        );
-    }
-}
-
 impl Store {
     /// Bound a guided investigation to the events associated with an import.
     pub fn import_window(&self, batch: i64) -> Result<Option<crate::Window>> {
@@ -610,5 +550,65 @@ impl Store {
             "compacted":compacted,"note":if compacted { "Store space reclaimed." }
             else { "Data was cleared but compaction failed. Retry compaction when space is available." }}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Store;
+    use crate::{Adapter, Error, ImportOptions, InputFormat};
+    use std::io::Write;
+
+    #[test]
+    fn full_database_rolls_back_and_can_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("local.db");
+        let export = directory.path().join("synthetic.ndjson");
+        let mut output = std::io::BufWriter::new(std::fs::File::create(&export).unwrap());
+        for id in 0..800 {
+            writeln!(output, "{{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":\"{}\",\"event_id\":\"event-{id}\"}}", "x".repeat(480)).unwrap();
+        }
+        output.flush().unwrap();
+        let mut store = Store::open(Some(&path)).unwrap();
+        let initial: u32 = store
+            .connection
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        let cap: u32 = store
+            .connection
+            .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cap, 61_440);
+        store
+            .connection
+            .pragma_update(None, "max_page_count", initial + 6)
+            .unwrap();
+        let options = || ImportOptions {
+            input_format: InputFormat::Auto,
+            adapter: Adapter::Json,
+            source: "sample",
+            path: &export,
+            coverage: None,
+            redact_fields: &[],
+        };
+        assert!(matches!(
+            store.import(options()),
+            Err(Error::Failed("storage capacity reached"))
+        ));
+        for table in ["batches", "sources", "events", "owned_observations"] {
+            let count: i64 = store
+                .connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+        drop(store);
+        let mut store = Store::open(Some(&path)).unwrap();
+        assert_eq!(
+            store.import(options()).unwrap()["accounting"]["accepted"],
+            800
+        );
     }
 }

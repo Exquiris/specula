@@ -4,7 +4,7 @@
 
 The Factory reviewer recorded passes on 2026-12-31 at 01:20 and 01:22 UTC. The first review independently confirmed #79. Both zero-byte and initialized stores rejected unrelated journals without changing either file. Recovery after interrupted writes passed. The second review reproduced the holdout rankings and evidence counts. These reviews supersede the pending review notes for #77–79 below.
 
-The reviewer and the subsequent local run both passed FX-01 through FX-14. Of 1,266 development records, 1,015 were accepted, 16 were duplicates and 235 were rejected. All 398 evidence references resolved. Both local holdouts matched the independently reported results. Each accepted all 232 records, resolved 42 of 42 references and scored 5/5 for precision@5 and recall@5 with zero false positives, grouping loss or explanation failures. The two local rankings and priorities matched exactly.
+The reviewer and the subsequent local run both passed FX-01 through FX-14. Of 1,266 development records, 1,015 were accepted, 16 were duplicates and 235 were rejected. All 398 evidence references resolved. Both local holdouts matched the independently reported results. Each accepted all 232 records, resolved 42 of 42 references and scored 5/5 for precision@5 and recall@5 with zero false positives, grouping loss or explanation failures. The two local rankings and priorities matched exactly. These results apply to the authored synthetic fixtures only; they do not establish real-data detection quality.
 
 | Local run | Wall time | Peak child RSS (bytes) | Holdout store (bytes) |
 | --- | ---: | ---: | ---: |
@@ -13,11 +13,11 @@ The reviewer and the subsequent local run both passed FX-01 through FX-14. Of 1,
 
 The local repeat passed all 14 Rust tests and both Python scorer tests. The analysis source hash matched the recorded revision below. A separate run of the README walkthrough in zsh produced a missing-activity finding for the empty sixth hour and returned the operator label `reviewed`.
 
-Two verification gaps remain. For #4 and follow-ups, both runs observed all four managed loopback denials, but macOS refused the standalone profile at `sandbox_apply` before Python started (exit 71). For #19 and follow-ups, the original case is redacted. FX-12 passed, but checking that specific case requires a sanitized reproduction. Real-data and follow-on work still require user review.
+The earlier standalone macOS profile attempts failed at `sandbox_apply` before Python started (exit 71). A later manual run under the deny-network profile is recorded below and passed. For #19 and follow-ups, the original case is redacted. FX-12 passed, but checking that specific case requires a sanitized reproduction. Real-data and follow-on work still require user review.
 
 ## Original evaluation
 
-Verification ran on macOS 26.7.3 (Darwin arm64) with Rust 1.101.0 and the debug CLI. This revision verifies argument validation before SQLite access with template version 14 and storage schema 25. The Factory reviewer passed the CLI revision and the network-denial runner on 2026-12-30. The independent results and a subsequent local repeat are recorded below.
+Verification ran on macOS 26.7.3 (Darwin arm64) with Rust 1.101.0 and the debug CLI. This revision verifies argument validation before SQLite access with template version 15 and storage schema 25. The Factory reviewer passed the CLI revision and the network-denial runner on 2026-12-30. The independent results and a subsequent local repeat are recorded below.
 
 ## Reproduce
 
@@ -158,7 +158,18 @@ Earlier schema 20 debug CLI imports of 1,000, 2,000, 4,000 and 8,000 identical p
 
 The Factory reviewer verified #76 at 20:44 UTC on 2026-12-30. The 20:46 UTC review also passed the runner with network-denial checks. It reproduced FX-01 through FX-14, resolved 398 development references and reported identical rankings across two fresh holdouts. Both holdouts accepted all 232 records, resolved 42 of 42 references and scored 5/5 for both precision and recall at five, with zero false positives or grouping loss. The combined review run took 9.616 seconds with 12,419,072 bytes peak child RSS.
 
-A subsequent local repeat on the same date matched those counts, rankings and scores. The combined run took 9.499 seconds with 12,632,064 bytes peak child RSS. The holdout-only run took 0.436 seconds with 10,747,904 bytes peak child RSS. Each holdout database occupied 667,648 bytes. The analysis source hash matched the value above. Both runs recorded four managed loopback denials. The separate macOS profile still failed at `sandbox_apply` before Python started, leaving the standalone check from #4 and its follow-ups open.
+A subsequent local repeat on the same date matched those counts, rankings and scores. The combined run took 9.499 seconds with 12,632,064 bytes peak child RSS. The holdout-only run took 0.436 seconds with 10,747,904 bytes peak child RSS. Each holdout database occupied 667,648 bytes. The analysis source hash matched the value above. Both runs recorded four managed loopback denials. At that time, the separate macOS profile still failed at `sandbox_apply` before Python started.
+
+## Manual macOS deny-network verification — 2026-12-31
+
+A later manual run of `sandbox-exec` completed the full suite with
+`--require-network-denial`. IPv4 and IPv6 TCP and UDP loopback probes all
+returned `EPERM`; FX-01 through FX-14 passed; the chronological holdout had
+precision@5 and recall@5 of 5/5, zero false positives, zero grouping loss and
+no explanation failures. The holdout accepted 232 of 232 records and resolved
+42 evidence references. This verifies the runner and CLI fixture workflow
+under the applied macOS deny-network profile for this run. It does not
+establish detection quality on real logs.
 
 The available review handoff redacts finding #19, so the visible FX-12 assertions cannot establish whether its specific redaction case passed. The synthetic holdout covers small fixtures. Real export variability and large-scale performance remain unverified, and real-data access and follow-on work remain gated on user review. [Evaluation contract](planning/EVALUATION.md)
 

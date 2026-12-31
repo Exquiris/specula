@@ -4,6 +4,12 @@ Notable project and product changes, newest first.
 
 ## Unreleased
 
+- Add explicit field redaction to guided investigations and local collection,
+  and accept operator-attested coverage for guided investigations. Add a CLI
+  regression that checks the real stored evidence remains redacted.
+- Clarify the current store default and template version, document the
+  real-data pilot procedure, and record the successful macOS deny-network run.
+- Resolve strict Clippy warnings across production and test targets.
 - Add guided investigation of timestamped text logs, bounded local collection,
   source-scoped analysis, clearer terminal output, and store cleanup.
 - Add offline source, application, activity, process, and investigation packet

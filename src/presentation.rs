@@ -368,17 +368,17 @@ pub fn render(kind: &str, report: &Value, color: bool) -> String {
                 number(&levels["error"]),
                 number(&levels["critical"])
             );
-            if let Some(patterns) = report["patterns"].as_array() {
-                if !patterns.is_empty() {
-                    let _ = writeln!(out, "Common activity (redacted templates)");
-                    for pattern in patterns {
-                        let _ = writeln!(
-                            out,
-                            "  {:>6}  {}",
-                            number(&pattern["count"]),
-                            safe(label(&pattern["label"], label(&pattern["sample"], "")))
-                        );
-                    }
+            if let Some(patterns) = report["patterns"].as_array()
+                && !patterns.is_empty()
+            {
+                let _ = writeln!(out, "Common activity (redacted templates)");
+                for pattern in patterns {
+                    let _ = writeln!(
+                        out,
+                        "  {:>6}  {}",
+                        number(&pattern["count"]),
+                        safe(label(&pattern["label"], label(&pattern["sample"], "")))
+                    );
                 }
             }
             if !report["analysis"].is_null() {
