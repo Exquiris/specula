@@ -312,6 +312,16 @@ collector-generated user log sources. Select an application to follow its
 observed activity links to supporting records. These are hints and do not
 verify process ownership.
 
+The overview and exported graphs offer **Graph** and **Timeline** modes. Timeline
+orders distinct event records in the current export oldest first. Search matches
+record text and graph node details, and its arrows move through matches. Timeline
+can combine text, severity, source and local-time range filters; the count shows how many
+exported records match. The selected end minute is included. Clear filters also
+clears the text search. Selecting any record opens its details in the side panel.
+These views use the records already included in the export: source graphs page
+100 records at a time, and the overview embeds a bounded sample per source.
+Export another page with `--offset` when you need records outside that sample.
+
 Application grouping is inferred from message text. It does not establish
 process ownership or causation. Discovery samples up to 200 recent records per
 source, up to 100 sources, and shows up to 30 applications and 12 component

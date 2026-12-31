@@ -11,6 +11,7 @@ h1{font-size:21px;margin:0}header p{margin:4px 0 0;color:#a6b7c9;font-size:13px}
 button,input{font:inherit;color:inherit;background:#203142;border:1px solid #465b70;border-radius:7px;padding:8px 12px}
 button{cursor:pointer}button:hover,button:focus-visible{border-color:#62d5d0;background:#294253}
 input{min-width:130px;width:190px}.tools{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-left:auto}
+select{font:inherit;color:inherit;background:#203142;border:1px solid #465b70;border-radius:7px;padding:8px 10px}
 main{display:grid;grid-template-columns:minmax(0,1fr) 330px;height:calc(100vh - 86px);min-height:440px}
 #canvas{position:relative;overflow:hidden;background-color:#14202c;background-image:radial-gradient(#344657 1px,transparent 1px);background-size:22px 22px}
 svg{width:100%;height:100%;display:block;touch-action:none;cursor:grab}svg.dragging{cursor:grabbing}
@@ -24,6 +25,7 @@ svg{width:100%;height:100%;display:block;touch-action:none;cursor:grab}svg.dragg
 .node .stripe{stroke:none}.node.selected rect.card,.node:focus-visible rect.card{stroke:#fff;stroke-width:2.5}
 .node text{fill:#edf4fb;font-size:13px;pointer-events:none}.node .kind{fill:#a6b7c9;font-size:10px;letter-spacing:.7px}
 .node.dim{opacity:.24}.node:hover rect.card{stroke:#a7e9e5}
+.node.search-match rect.card{stroke:#62d5d0;stroke-width:2.5}
 aside{padding:20px;border-left:1px solid #344454;background:#172432;overflow:auto}
 aside h2{font-size:18px;overflow-wrap:anywhere;margin:5px 0 10px}
 aside h3{font-size:12px;color:#a6b7c9;letter-spacing:.08em;text-transform:uppercase;margin:22px 0 8px}
@@ -34,7 +36,25 @@ aside dt{font-size:12px;color:#a6b7c9;margin-top:12px}aside dd{margin:3px 0}
 .legend span{display:flex;align-items:center;gap:5px}.dot{width:9px;height:9px;border-radius:3px;display:inline-block}
 #hint{position:absolute;bottom:12px;left:12px;background:#172432e8;padding:7px 10px;border-radius:6px;color:#b7c9d9;font-size:12px;pointer-events:none}
 #workspace{display:flex;flex-direction:column;min-width:0;min-height:0}#workspace #canvas{flex:1;min-height:280px}
-@media(max-width:760px){main{grid-template-columns:1fr;height:auto}#canvas{height:55vh;min-height:320px!important}aside{border-left:0;border-top:1px solid #344454}.tools{margin-left:0}}
+#modebar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:9px 14px;background:#172432;border-bottom:1px solid #344454}
+#modebar button[aria-pressed="true"]{background:#315064;border-color:#62d5d0}
+#search-status{font-size:12px;color:#a6b7c9;min-width:90px}
+#record-filters{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#record-filters label{font-size:12px;color:#a6b7c9}
+#record-filters input,#record-filters select{font-size:12px;padding:7px 8px}
+#record-count{font-size:12px;color:#a6b7c9;white-space:nowrap}
+#record-views{flex:1;min-height:0;overflow:auto;padding:14px;background:#14202c}
+.record-row{display:grid;grid-template-columns:150px 92px minmax(120px,190px) minmax(0,1fr);gap:12px;width:100%;text-align:left;margin:0 0 7px;padding:11px;background:#203142;border-color:#35495c}
+.record-row:hover,.record-row:focus-visible{border-color:#62d5d0}
+.record-time,.record-source,.record-severity{font-size:12px;color:#b9c8d6}
+.record-message{font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap}
+.record-severity{font-weight:650;text-transform:uppercase}
+.timeline-list{position:relative;padding-left:20px}.timeline-list:before{content:"";position:absolute;left:6px;top:4px;bottom:4px;border-left:1px solid #536b81}
+.timeline-item{position:relative}.timeline-item:before{content:"";position:absolute;left:-18px;top:19px;width:9px;height:9px;border-radius:50%;background:#8da9c2;border:2px solid #14202c}
+.timeline-item[data-severity="error"]:before,.timeline-item[data-severity="critical"]:before{background:#d9868f}
+.timeline-item[data-severity="warning"]:before{background:#c9a565}
+.empty-state{padding:28px;text-align:center;color:#a6b7c9}
+@media(max-width:760px){main{grid-template-columns:1fr;height:auto}#canvas{height:55vh;min-height:320px!important}aside{border-left:0;border-top:1px solid #344454}.tools{margin-left:0}.record-row{grid-template-columns:92px 72px 115px minmax(220px,1fr);min-width:560px}#record-views{overflow:auto}}
 
 /* Details panel */
 main{grid-template-columns:minmax(0,1fr) 360px}
@@ -65,17 +85,39 @@ aside p{font-size:13px;line-height:1.5;margin:5px 0;color:#c6d3df}
 details{margin-top:18px;border-top:1px solid #344454;padding-top:12px}
 summary{cursor:pointer;font-size:12px;color:#a6b7c9}
 #note{font-size:12px;color:#9eb3c6}
+
+.inspector-section{margin:18px 0 0}
+.inspector-section h3{margin:0 0 8px;color:#d4e2ee}
+.inspector-section p{margin:5px 0}
+.app-index{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+.app-index button{width:100%;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px}
+.app-index button span{overflow-wrap:anywhere;min-width:0}
+.app-index small,.muted{color:#a6b7c9;font-size:12px}
+#app-search{width:100%;min-width:0}
+#children button[aria-current="true"]{border-color:#62d5d0}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #62d5d0;outline-offset:2px}
 [hidden]{display:none!important}
 @media(max-width:760px){main{grid-template-columns:1fr;height:auto}.detail-body{overflow:visible}aside{border-left:0;border-top:1px solid #344454}}
 </style>
 </head>
 <body>
 <header><div><h1 id="title">Investigation graph</h1><p>Explore patterns and their supporting records.</p></div>
-<div class="tools"><input id="search" type="search" placeholder="Find a node…" aria-label="Find a node">
+<div class="tools"><input id="search" type="search" placeholder="Search records and nodes…" aria-label="Search records and nodes">
+<button id="previous-match" aria-label="Previous search match">↑</button><button id="next-match" aria-label="Next search match">↓</button><span id="search-status" aria-live="polite"></span>
 <button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button>
 <button id="fit">Fit graph</button><button id="reset">Reset</button></div></header>
-<main><section id="workspace"><div id="canvas"><svg id="graph" aria-label="Interactive investigation graph" role="group"><g id="world"></g></svg>
+<main><section id="workspace"><div id="modebar" role="group" aria-label="Explore mode">
+<button data-mode="graph" aria-pressed="true">Graph</button><button data-mode="timeline" aria-pressed="false">Timeline</button>
+<div id="record-filters" hidden>
+<label for="severity-filter">Severity</label><select id="severity-filter" aria-label="Filter by severity"><option value="">All levels</option></select>
+<label for="source-filter">Source</label><select id="source-filter" aria-label="Filter by source"><option value="">All sources</option></select>
+<label for="from-filter">From (local)</label><input id="from-filter" type="datetime-local" aria-label="From local time" step="60">
+<label for="to-filter">To (local)</label><input id="to-filter" type="datetime-local" aria-label="To local time" step="60">
+<button id="clear-filters" type="button">Clear filters</button><span id="record-count" aria-live="polite"></span>
+</div></div>
+<div id="canvas"><svg id="graph" aria-label="Interactive investigation graph" role="group"><g id="world"></g></svg>
 <div id="hint">Select a node to inspect · drag to pan · scroll to zoom</div></div>
+<section id="record-views" hidden aria-live="polite"></section>
 <div class="legend" id="legend"></div></section>
 <aside id="details" aria-live="polite">
 <div class="detail-head"><span class="pill" id="kind">Analysis</span>
@@ -111,6 +153,23 @@ const colors={overview:'#4e9ee8',raw_logs:'#42bfc0',application_group:'#ad93eb',
 const $=id=>document.getElementById(id), svg=$('graph'), world=$('world'), ns='http://www.w3.org/2000/svg';
 const el=(tag,attrs={})=>{const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);return e};
 const root=nodes[0];let selected=root.id,expanded=new Set([root.id]),more=new Set(),shown=new Map(),scale=1,tx=0,ty=0,positions=new Map(),viewMode='fit';
+let exploreMode='graph',searchMatches=[],searchIndex=-1;
+const seenEventIds=new Set();
+const eventNodes=nodes.filter(n=>{
+ if(n.kind!=='event')return false;
+ const d=n.details||{},key=d.event_id||JSON.stringify([d.source,d.time_utc,d.import_id,d.input_position,d.message]);
+ if(seenEventIds.has(key))return false;
+ seenEventIds.add(key);return true;
+}).sort((a,b)=>{
+ const left=Date.parse(a.details?.time_utc||'')||0,right=Date.parse(b.details?.time_utc||'')||0;
+ return left-right||a.id-b.id;
+});
+for(const severity of [...new Set(eventNodes.map(n=>String(n.details?.severity||'unknown').toLowerCase()))].sort()){
+ const option=document.createElement('option');option.value=severity;option.textContent=severity[0].toUpperCase()+severity.slice(1);$('severity-filter').append(option);
+}
+const eventSources=[...new Set(eventNodes.map(n=>String(n.details?.source||'Unknown source')))].sort((a,b)=>a.localeCompare(b));
+for(const source of eventSources){const option=document.createElement('option');option.value=source;option.textContent=source;$('source-filter').append(option);}
+if(eventSources.length<2){$('source-filter').hidden=true;$('source-filter').previousElementSibling.hidden=true;}
 function paged(n){return root.kind==='overview'&&n.kind==='source'&&n.details.overview_source}
 function visible(n){
  const all=children.get(n.id);
@@ -166,7 +225,7 @@ function draw(){
   const title=el('title');title.textContent=n.relation;path.append(title);world.append(path);
  }
  for(const [id,p] of positions){
-  const n=byId.get(id),g=el('g',{transform:'translate('+p.x+' '+p.y+')',class:'node '+(attention(n)||'')+(id===selected?' selected':''),
+  const n=byId.get(id),g=el('g',{transform:'translate('+p.x+' '+p.y+')',class:'node '+(attention(n)||'')+(id===selected?' selected':'')+(searchMatches.includes(id)?' search-match':''),
    tabindex:0,role:'button','aria-label':n.kind+': '+n.title,'aria-expanded':expanded.has(id)});
   g.append(el('rect',{class:'card',width:220,height:62,rx:9}),
    el('rect',{class:'stripe',x:0,y:8,width:4,height:46,rx:2,fill:attentionColors[attention(n)]||colors[n.kind]||'#8da9c2'}));
@@ -207,6 +266,46 @@ function metric(parent,label,value){
 function list(parent,values){
  const ul=make('ul',undefined,'detail-list');for(const value of values)ul.append(make('li',String(value)));parent.append(ul);
 }
+// Only use saved story links and questions from the selected node or its
+// immediate component children. Questions are prompts, not observed facts.
+function inspectorQuestions(node,lookup,childIds){
+ const result=[];
+ for(const candidate of [node,...childIds.map(id=>lookup.get(id)).filter(Boolean)]){
+  const values=candidate.details?.unknowns;
+  if(Array.isArray(values))for(const value of values)
+   if(typeof value==='string'&&!result.includes(value))result.push(value);
+ }
+ return result;
+}
+function applicationEntries(allNodes){
+ return allNodes.filter(n=>n.kind==='application').sort((a,b)=>a.title.localeCompare(b.title));
+}
+function applicationMatches(entries,query){
+ const q=query.trim().toLocaleLowerCase();
+ return entries.filter(n=>!q||n.title.toLocaleLowerCase().includes(q));
+}
+function inspectorSection(parent,title){
+ const section=make('section',undefined,'inspector-section');
+ section.append(make('h3',title));parent.append(section);return section;
+}
+function applicationIndex(parent){
+ const section=inspectorSection(parent,'Browse applications');
+ const input=make('input');input.id='app-search';input.type='search';
+ input.placeholder='Filter applications…';input.setAttribute('aria-label','Filter applications');
+ const list=make('div',undefined,'app-index'),status=make('p',undefined,'muted');
+ status.setAttribute('aria-live','polite');section.append(input,status,list);
+ const entries=applicationEntries(nodes);
+ function render(){
+  const matches=applicationMatches(entries,input.value);list.replaceChildren();
+  status.textContent=matches.length+' of '+entries.length+' applications';
+  for(const app of matches){
+   const button=make('button');button.append(make('span',app.title),make('small','Open →'));
+   button.addEventListener('click',()=>{reveal(app.id);select(app.id,true)});list.append(button);
+  }
+  if(!matches.length)list.append(make('p','No matching applications.','muted'));
+ }
+ input.addEventListener('input',render);render();
+}
 function detail(){
  const n=byId.get(selected),d=n.details||{},overview=$('overview'),fields=$('fields');
  $('kind').textContent=kindNames[n.kind]||n.kind;$('kind').style.background=colors[n.kind]||'#30465a';
@@ -234,6 +333,35 @@ function detail(){
   event:'A redacted log record. Its relationship to the selected group is shown above.'
  };
  overview.append(make('p',descriptions[n.kind]||'Details from the saved graph.'));
+ if(n.kind==='applications'||n.kind==='application_group'){
+  if(n.kind==='applications')applicationIndex(overview);
+  else{
+   const section=inspectorSection(overview,'Applications in this group');
+   const index=make('div',undefined,'app-index');section.append(index);
+   for(const id of children.get(n.id)){
+    const app=byId.get(id);if(app.kind!=='application')continue;
+    const button=make('button');button.append(make('span',app.title),make('small','Open →'));
+    button.addEventListener('click',()=>{reveal(id);select(id,true)});index.append(button);
+   }
+  }
+ }
+ if(Array.isArray(d.story)&&d.story.length){
+  const section=inspectorSection(overview,'Activity story');
+  section.append(make('p','Selected log hints. Their order does not establish causation.','muted'));
+  for(const item of d.story){
+   if(!byId.has(item.node_id)){section.append(make('p',String(item.text)));continue;}
+   const b=make('button',item.text,'story-link');
+   b.addEventListener('click',()=>{reveal(item.node_id);select(item.node_id,true)});
+   section.append(b);
+  }
+ }
+ const questions=inspectorQuestions(n,byId,n.kind==='application'?children.get(n.id).filter(id=>byId.get(id).kind==='component'):[]);
+ if(questions.length){
+  const section=inspectorSection(overview,'Unanswered questions');
+  section.append(make('p','Prompts for investigation. Available logs may not answer them.','muted'));
+  list(section,questions);
+ }
+
  const metrics=make('div',undefined,'metrics');
  if(d.count!==undefined)metric(metrics,'Matching records',d.count);
  if(d.saved_assessments!==undefined)metric(metrics,'Saved assessments',d.saved_assessments);
@@ -265,17 +393,8 @@ function detail(){
   }
  }
  if(d.stage_hint){heading(overview,'Observed stage hint');overview.append(make('p',String(d.stage_hint).replaceAll('_',' ')+' (derived from message text)'));}
- if(Array.isArray(d.unknowns)&&d.unknowns.length){heading(overview,'Questions to investigate');list(overview,d.unknowns);}
  if(n.kind==='source'&&d.next_offset!==undefined){overview.append(make('p','For the next page, run graph --source '+d.source+' --context --offset '+d.next_offset+'.'));}
  if(d.relationship_basis){heading(overview,'Relationship basis');overview.append(make('p',String(d.relationship_basis)));}
- if(Array.isArray(d.story)&&d.story.length){
-  heading(overview,'Observed activity');
-  for(const item of d.story){
-   const b=make('button',item.text,'story-link');
-   b.addEventListener('click',()=>{reveal(item.node_id);select(item.node_id,true)});
-   overview.append(b);
-  }
- }
  if(d.visibility){
   heading(overview,'Visibility');
   const visibilityText={has_findings:'This source has a saved comparative finding.',has_observations:'This source has saved observations. A log level alone does not establish unusual activity.',has_records:'This source has stored log records and no saved assessment.'};
@@ -318,7 +437,7 @@ function detail(){
   dot.style.background=attentionColors[attention(target)]||colors[target.kind]||'#8da9c2';
   const text=make('span',short(target.title,70),'node-link-text');
   text.append(make('small',id===n.parent?'Parent · '+kindNames[target.kind]:kindNames[target.kind]+' · '+(target.relation||'connected')));
-  b.append(dot,text);b.addEventListener('click',()=>{reveal(id);select(id,true)});$('children').append(b);
+  b.append(dot,text);if(id===selected)b.setAttribute('aria-current','true');b.addEventListener('click',()=>{reveal(id);select(id,true)});$('children').append(b);
  }
 }
 function reveal(id){let n=byId.get(id);while(n&&n.parent!==null){
@@ -379,17 +498,84 @@ function fit(){
  tx=(box.width-(maxX-minX)*scale)/2-minX*scale;ty=(box.height-(maxY-minY)*scale)/2-minY*scale;transform();
 }
 function zoom(f,x,y){viewMode='manual';const next=Math.max(.12,Math.min(3,scale*f));tx=x-(x-tx)*next/scale;ty=y-(y-ty)*next/scale;scale=next;transform()}
+function filteredEvents(){
+ const query=$('search').value.trim().toLocaleLowerCase(),severity=$('severity-filter').value,source=$('source-filter').value;
+ const from=$('from-filter').value?Date.parse($('from-filter').value):null;
+ const to=$('to-filter').value?Date.parse($('to-filter').value)+59999:null;
+ return eventNodes.filter(n=>{
+  const d=n.details||{},level=String(d.severity||'unknown').toLowerCase(),time=Date.parse(d.time_utc||'');
+  return (!severity||level===severity)&&(!source||String(d.source||'Unknown source')===source)
+   &&(from===null||(!Number.isNaN(time)&&time>=from))&&(to===null||(!Number.isNaN(time)&&time<=to))
+   &&(!query||(n.title+' '+JSON.stringify(d)).toLocaleLowerCase().includes(query));
+ });
+}
+function recordButton(n){
+ const d=n.details||{},button=make('button',undefined,'record-row');
+ button.dataset.nodeId=String(n.id);button.dataset.severity=String(d.severity||'unknown').toLowerCase();
+ const time=make('span',readableTime(d.time_utc)||'Time unavailable','record-time');
+ const level=make('span',String(d.severity||'unknown'),'record-severity');
+ const source=make('span',String(d.source||'Unknown source'),'record-source');
+ const message=make('span',String(d.message||n.title),'record-message');
+ button.append(time,level,source,message);button.setAttribute('aria-label',(d.severity||'unknown')+' record from '+(d.source||'unknown source')+': '+(d.message||n.title));
+ button.addEventListener('click',()=>{selected=n.id;draw();detail();});
+ return button;
+}
+function renderRecords(){
+ const view=$('record-views'),matches=filteredEvents();view.replaceChildren();
+ const list=make('div',undefined,'timeline-list');
+ for(const n of matches){const item=make('div',undefined,'timeline-item');item.dataset.severity=String(n.details?.severity||'unknown').toLowerCase();item.append(recordButton(n));list.append(item);}
+ view.append(list);
+ if(!matches.length)view.append(make('div','No log records match these filters.','empty-state'));
+}
+function updateSearch(){
+ const query=$('search').value.trim().toLocaleLowerCase();
+ const candidates=exploreMode==='graph'?nodes:filteredEvents();
+ searchMatches=query?candidates.filter(n=>(n.title+' '+JSON.stringify(n.details)).toLocaleLowerCase().includes(query)).map(n=>n.id):[];
+ searchIndex=searchMatches.length?Math.min(Math.max(searchIndex,0),searchMatches.length-1):-1;
+ $('search-status').textContent=query?searchMatches.length?(searchIndex+1)+' of '+searchMatches.length+' matches':'No matches':'';
+ $('record-count').textContent=exploreMode==='graph'?'':'Showing '+filteredEvents().length+' of '+eventNodes.length+' records';
+ if(exploreMode==='graph'&&searchIndex>=0){const id=searchMatches[searchIndex];reveal(id);select(id,true);}
+ else if(exploreMode!=='graph')renderRecords();
+ draw();
+}
+function setMode(mode){
+ exploreMode=mode;
+ for(const button of document.querySelectorAll('#modebar [data-mode]'))button.setAttribute('aria-pressed',String(button.dataset.mode===mode));
+ const graphVisible=mode==='graph';$('canvas').hidden=!graphVisible;$('record-views').hidden=graphVisible;$('record-filters').hidden=graphVisible;
+ $('legend').hidden=!graphVisible;
+ $('fit').hidden=!graphVisible;$('reset').hidden=!graphVisible;$('minus').hidden=!graphVisible;$('plus').hidden=!graphVisible;
+ $('search').placeholder=mode==='graph'?'Find a node or record…':'Filter timeline by text…';
+ searchIndex=-1;updateSearch();
+}
 $('plus').onclick=()=>{const b=svg.getBoundingClientRect();zoom(1.25,b.width/2,b.height/2)};
 $('minus').onclick=()=>{const b=svg.getBoundingClientRect();zoom(.8,b.width/2,b.height/2)};
-$('fit').onclick=fit;$('reset').onclick=()=>{initial();$('search').value='';draw();detail();fit()};
+$('fit').onclick=fit;$('reset').onclick=()=>{initial();$('search').value='';searchIndex=-1;detail();updateSearch();fit()};
 $('more').onclick=()=>{const n=byId.get(selected);
  if(paged(n))shown.set(selected,(shown.get(selected)||30)+30);
  else if(more.has(selected))more.delete(selected);else more.add(selected);
  draw();detail();focusSelection()};
 $('expand').onclick=()=>{if(expanded.has(selected))expanded.delete(selected);else expanded.add(selected);draw();detail();focusSelection()};
-$('search').addEventListener('input',()=>{const q=$('search').value.trim().toLowerCase();if(!q)return;
- const match=nodes.find(n=>(n.title+' '+JSON.stringify(n.details)).toLowerCase().includes(q));
- if(match){reveal(match.id);select(match.id,true)}});
+$('search').addEventListener('input',()=>{searchIndex=0;updateSearch()});
+for(const filter of ['severity-filter','source-filter','from-filter','to-filter'])$(filter).addEventListener('change',()=>{searchIndex=0;updateSearch()});
+$('clear-filters').onclick=()=>{
+ $('search').value='';$('severity-filter').value='';$('source-filter').value='';$('from-filter').value='';$('to-filter').value='';
+ searchIndex=-1;updateSearch();
+};
+for(const button of document.querySelectorAll('#modebar [data-mode]'))button.addEventListener('click',()=>setMode(button.dataset.mode));
+function moveSearchMatch(direction){
+ if(!searchMatches.length)return;
+ searchIndex=(searchIndex+direction+searchMatches.length)%searchMatches.length;
+ $('search-status').textContent=(searchIndex+1)+' of '+searchMatches.length;
+ if(exploreMode==='graph'){
+  const id=searchMatches[searchIndex];reveal(id);select(id,true);
+ }else{
+  const id=searchMatches[searchIndex];selected=id;renderRecords();detail();
+  const row=$('record-views').querySelector('[data-node-id="'+id+'"]');
+  row?.scrollIntoView({block:'nearest'});
+ }
+ draw();
+}
+$('previous-match').onclick=()=>moveSearchMatch(-1);$('next-match').onclick=()=>moveSearchMatch(1);
 svg.addEventListener('wheel',e=>{e.preventDefault();const b=svg.getBoundingClientRect();zoom(e.deltaY<0?1.15:1/1.15,e.clientX-b.left,e.clientY-b.top)},{passive:false});
 let drag=null;
 svg.addEventListener('pointerdown',e=>{if(e.target.closest('.node'))return;viewMode='manual';drag={x:e.clientX,y:e.clientY,tx,ty};svg.setPointerCapture(e.pointerId);svg.classList.add('dragging')});
